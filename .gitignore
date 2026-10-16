@@ -1,0 +1,9 @@
+config.json
+data/
+__pycache__/
+*.pyc
+*.key
+*.crt
+*.pem
+users.yaml
+.env
