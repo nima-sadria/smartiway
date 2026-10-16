@@ -302,25 +302,166 @@ async function loadStatus() {
   }
 }
 
+// Password Reveal Timers & State Store
+const revealTimers = {};
+
+function revealPassword(username) {
+  const user = currentUserList.find(u => u.name === username);
+  if (!user) return;
+  const valEl = document.getElementById(`pwd-val-${username}`);
+  const iconEl = document.getElementById(`reveal-icon-${username}`);
+  const textEl = document.getElementById(`reveal-text-${username}`);
+  if (!valEl) return;
+
+  const isRevealed = valEl.getAttribute('data-revealed') === 'true';
+  if (isRevealed) {
+    hidePassword(username);
+    return;
+  }
+
+  // Reveal password
+  valEl.textContent = user.password || '(None)';
+  valEl.setAttribute('data-revealed', 'true');
+  if (iconEl) iconEl.textContent = '🙈';
+  if (textEl) textEl.textContent = 'Hide';
+
+  if (revealTimers[username]) clearTimeout(revealTimers[username]);
+  revealTimers[username] = setTimeout(() => {
+    hidePassword(username);
+  }, 10000);
+}
+
+function hidePassword(username) {
+  if (revealTimers[username]) {
+    clearTimeout(revealTimers[username]);
+    delete revealTimers[username];
+  }
+  const valEl = document.getElementById(`pwd-val-${username}`);
+  const iconEl = document.getElementById(`reveal-icon-${username}`);
+  const textEl = document.getElementById(`reveal-text-${username}`);
+  if (valEl) {
+    valEl.textContent = '••••••••';
+    valEl.setAttribute('data-revealed', 'false');
+  }
+  if (iconEl) iconEl.textContent = '👁️';
+  if (textEl) textEl.textContent = 'Reveal';
+}
+
+function copyUserPassword(username) {
+  const user = currentUserList.find(u => u.name === username);
+  if (!user || !user.password) {
+    showToast('No password set for user', 'error');
+    return;
+  }
+  copyToClipboard(user.password, `Password for ${username} copied to clipboard!`);
+}
+
+function toggleUserMenu(username) {
+  const menu = document.getElementById(`user-menu-${username}`);
+  if (!menu) return;
+  const isHidden = menu.classList.contains('hidden');
+  closeAllUserMenus();
+  if (isHidden) {
+    menu.classList.remove('hidden');
+  }
+}
+
+function closeAllUserMenus() {
+  document.querySelectorAll('.user-menu-dropdown').forEach(m => m.classList.add('hidden'));
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('button[data-action="toggle-menu"]') && !e.target.closest('.user-menu-dropdown')) {
+    closeAllUserMenus();
+  }
+});
+
+// Search & Sort State
+let currentSearchQuery = '';
+let currentSortOrder = 'name-asc';
+
+function parseBytes(s) {
+  if (!s || s === '-') return 0;
+  s = s.trim().toUpperCase();
+  const units = {
+    'B': 1,
+    'KIB': 1024, 'KB': 1000,
+    'MIB': 1024*1024, 'MB': 1000*1000,
+    'GIB': 1024*1024*1024, 'GB': 1000*1000*1000,
+    'TIB': 1024*1024*1024*1024, 'TB': 1000*1000*1000*1000
+  };
+  for (const [u, mul] of Object.entries(units).sort((a,b) => b[0].length - a[0].length)) {
+    if (s.endsWith(u)) {
+      const val = parseFloat(s.slice(0, -u.length).trim());
+      return isNaN(val) ? 0 : val * mul;
+    }
+  }
+  const f = parseFloat(s);
+  return isNaN(f) ? 0 : f;
+}
+
+function getFilteredAndSortedUsers() {
+  let list = [...currentUserList];
+  if (currentSearchQuery) {
+    const q = currentSearchQuery.toLowerCase();
+    list = list.filter(u =>
+      (u.name && u.name.toLowerCase().includes(q)) ||
+      (u.notes && u.notes.toLowerCase().includes(q))
+    );
+  }
+
+  list.sort((a, b) => {
+    switch (currentSortOrder) {
+      case 'name-asc':
+        return (a.name || '').localeCompare(b.name || '');
+      case 'name-desc':
+        return (b.name || '').localeCompare(a.name || '');
+      case 'last-seen':
+        return (b.last_active || '').localeCompare(a.last_active || '');
+      case 'traffic-high': {
+        const trafficA = parseBytes(a.day30_down) + parseBytes(a.day30_up);
+        const trafficB = parseBytes(b.day30_down) + parseBytes(b.day30_up);
+        return trafficB - trafficA;
+      }
+      case 'traffic-low': {
+        const trafficA = parseBytes(a.day30_down) + parseBytes(a.day30_up);
+        const trafficB = parseBytes(b.day30_down) + parseBytes(b.day30_up);
+        return trafficA - trafficB;
+      }
+      default:
+        return 0;
+    }
+  });
+
+  return list;
+}
+
+function updateUsersView() {
+  const users = getFilteredAndSortedUsers();
+  renderUsers(users);
+}
+
 async function loadUsers() {
   try {
     const data = await apiCall('/api/users');
     currentUserList = data.users || [];
-    renderUsers(currentUserList);
+    updateUsersView();
   } catch (err) {
     showToast('Failed to load users: ' + err.message, 'error');
   }
 }
 
 function renderUsers(users) {
+  const cardsGrid = document.getElementById('users-cards-grid');
   const tbody = document.getElementById('users-table-body');
   const mobileList = document.getElementById('users-mobile-list');
   const emptyPlaceholder = document.getElementById('empty-users');
 
+  if (cardsGrid) cardsGrid.innerHTML = '';
   if (tbody) tbody.innerHTML = '';
   if (mobileList) mobileList.innerHTML = '';
 
-  if (users.length === 0) {
+  if (!users || users.length === 0) {
     emptyPlaceholder?.classList.remove('hidden');
     return;
   } else {
@@ -329,118 +470,112 @@ function renderUsers(users) {
 
   users.forEach(u => {
     const safeName = escapeHtml(u.name);
-    const safePwd = escapeHtml(u.password || '');
     const safeNotes = escapeHtml(u.notes || '');
 
-    const pwdDisplay = u.password
-      ? `<span class="font-mono text-slate-300 font-medium select-all">${safePwd}</span>`
-      : `<span class="text-slate-500 italic">(Set via CLI)</span>`;
-
-    const notesDisplay = u.notes
-      ? `<span class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 font-medium">${safeNotes}</span>`
-      : `<span class="text-slate-500">-</span>`;
-
-    // 1. Desktop Table Row
-    if (tbody) {
-      const tr = document.createElement('tr');
-      tr.className = 'hover:bg-slate-800/40 transition duration-150';
-      tr.innerHTML = `
-        <td class="py-3.5 px-5 whitespace-nowrap">
-          <div class="flex items-center gap-3">
-            <div class="w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center font-bold font-mono">
-              ${safeName.substring(0, 1).toUpperCase()}
-            </div>
-            <div>
-              <span class="font-bold text-white text-sm font-mono">${safeName}</span>
-              <div class="text-[10px] text-slate-500">${u.created_at && u.created_at !== '-' ? new Date(u.created_at).toLocaleDateString() : 'Active'}</div>
-            </div>
-          </div>
-        </td>
-        <td class="py-3.5 px-4 whitespace-nowrap">${pwdDisplay}</td>
-        <td class="py-3.5 px-4 whitespace-nowrap">${notesDisplay}</td>
-        <td class="py-3.5 px-4 whitespace-nowrap font-mono text-slate-300">${escapeHtml(u.day1_down)} / ${escapeHtml(u.day1_up)}</td>
-        <td class="py-3.5 px-4 whitespace-nowrap font-mono text-slate-300">${escapeHtml(u.day7_down)} / ${escapeHtml(u.day7_up)}</td>
-        <td class="py-3.5 px-4 whitespace-nowrap font-mono text-slate-300">${escapeHtml(u.day30_down)} / ${escapeHtml(u.day30_up)}</td>
-        <td class="py-3.5 px-4 whitespace-nowrap text-slate-400 font-mono">${escapeHtml(u.last_active)}</td>
-        <td class="py-3.5 px-5 whitespace-nowrap text-right">
-          <div class="flex items-center justify-end gap-1.5">
-            <button type="button" data-action="config" data-user="${safeName}" class="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg text-xs font-semibold transition flex items-center gap-1 cursor-pointer" title="Share & All Protocols">
-              <svg class="w-3.5 h-3.5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"/></svg>
-              <span class="pointer-events-none">Config</span>
-            </button>
-            <button type="button" data-action="edit-pwd" data-user="${safeName}" class="p-1.5 bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 rounded-lg transition cursor-pointer" title="Edit Password & Notes">
-              <svg class="w-3.5 h-3.5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
-            </button>
-            <button type="button" data-action="delete" data-user="${safeName}" class="p-1.5 bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 border border-slate-700 rounded-lg transition cursor-pointer" title="Delete User">
-              <svg class="w-3.5 h-3.5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-            </button>
-          </div>
-        </td>
-      `;
-      tbody.appendChild(tr);
-    }
-
-    // 2. Mobile Card Element
-    if (mobileList) {
+    // Responsive User Card
+    if (cardsGrid || mobileList) {
       const card = document.createElement('div');
-      card.className = 'glass-card p-4 space-y-3';
+      card.className = 'glass-card p-4 sm:p-5 space-y-3.5 relative flex flex-col justify-between';
       card.innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center font-bold font-mono text-base shrink-0">
-              ${safeName.substring(0, 1).toUpperCase()}
+        <div class="space-y-3">
+          <!-- Card Header: Avatar, Name, Notes, Status, Kebab Menu -->
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center font-bold font-mono text-base shrink-0">
+                ${safeName.substring(0, 1).toUpperCase()}
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="font-bold text-white text-base font-mono truncate">${safeName}</span>
+                  <span class="px-2 py-0.5 rounded-full text-xs font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 shrink-0">Active</span>
+                </div>
+                <div class="text-xs text-slate-400 truncate mt-0.5">${safeNotes ? safeNotes + ' &bull; ' : ''}Last: ${escapeHtml(u.last_active)}</div>
+              </div>
             </div>
-            <div class="min-w-0">
-              <div class="font-bold text-white text-base font-mono truncate">${safeName}</div>
-              <div class="text-[11px] text-slate-400 truncate">${safeNotes ? safeNotes + ' • ' : ''}Last: ${escapeHtml(u.last_active)}</div>
+
+            <!-- "⋯" Kebab Menu (Delete user moved here away from Share/Edit) -->
+            <div class="relative shrink-0">
+              <button type="button" data-action="toggle-menu" data-user="${safeName}" aria-label="More actions for ${safeName}" class="min-touch w-9 h-9 min-h-[44px] min-w-[44px] rounded-xl bg-slate-800/80 hover:bg-slate-700 active:bg-slate-600 text-slate-300 flex items-center justify-center text-lg font-bold transition cursor-pointer">
+                ⋯
+              </button>
+              <div id="user-menu-${safeName}" class="user-menu-dropdown absolute right-0 top-full mt-1.5 w-44 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-30 hidden">
+                <button type="button" data-action="delete" data-user="${safeName}" aria-label="Delete user ${safeName}" class="min-touch w-full px-3.5 py-2.5 text-left text-xs font-semibold text-red-400 hover:bg-red-500/10 flex items-center gap-2 transition cursor-pointer">
+                  <svg class="w-4 h-4 pointer-events-none shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                  <span>Delete User</span>
+                </button>
+              </div>
             </div>
           </div>
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 shrink-0">Active</span>
+
+          <!-- Password Row: Masked by default, Reveal (10s auto-hide) & Copy -->
+          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs flex items-center justify-between gap-2">
+            <div class="min-w-0 flex items-center gap-2">
+              <span class="text-slate-400 text-xs uppercase tracking-wider font-semibold">Password</span>
+              <span id="pwd-val-${safeName}" data-revealed="false" class="font-mono text-amber-400 font-bold select-all truncate">••••••••</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-action="reveal-pwd" data-user="${safeName}" aria-label="Reveal password for ${safeName}" class="min-touch px-2.5 py-1.5 min-h-[44px] rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-300 text-xs font-semibold flex items-center gap-1 transition cursor-pointer">
+                <span id="reveal-icon-${safeName}" class="pointer-events-none">👁️</span>
+                <span id="reveal-text-${safeName}" class="pointer-events-none text-xs">Reveal</span>
+              </button>
+              <button type="button" data-action="copy-pwd" data-user="${safeName}" aria-label="Copy password for ${safeName}" class="min-touch px-2.5 py-1.5 min-h-[44px] rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-blue-400 text-xs font-semibold flex items-center gap-1 transition cursor-pointer">
+                <span class="pointer-events-none">📋</span>
+                <span class="pointer-events-none text-xs">Copy</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Usage 1D / 7D / 30D Stats: Labelled, Aligned, >= 12px -->
+          <div class="grid grid-cols-3 gap-2 text-center text-xs">
+            <div class="p-2.5 bg-slate-900/50 rounded-xl border border-slate-800">
+              <div class="text-slate-400 font-semibold uppercase text-xs tracking-wide">1 Day</div>
+              <div class="font-mono text-slate-200 font-bold mt-1 text-xs truncate" title="${escapeHtml(u.day1_down)} down">
+                ↓ ${escapeHtml(u.day1_down)}
+              </div>
+              <div class="font-mono text-slate-400 text-xs truncate mt-0.5" title="${escapeHtml(u.day1_up)} up">
+                ↑ ${escapeHtml(u.day1_up)}
+              </div>
+            </div>
+            <div class="p-2.5 bg-slate-900/50 rounded-xl border border-slate-800">
+              <div class="text-slate-400 font-semibold uppercase text-xs tracking-wide">7 Days</div>
+              <div class="font-mono text-slate-200 font-bold mt-1 text-xs truncate" title="${escapeHtml(u.day7_down)} down">
+                ↓ ${escapeHtml(u.day7_down)}
+              </div>
+              <div class="font-mono text-slate-400 text-xs truncate mt-0.5" title="${escapeHtml(u.day7_up)} up">
+                ↑ ${escapeHtml(u.day7_up)}
+              </div>
+            </div>
+            <div class="p-2.5 bg-slate-900/50 rounded-xl border border-slate-800">
+              <div class="text-slate-400 font-semibold uppercase text-xs tracking-wide">30 Days</div>
+              <div class="font-mono text-slate-200 font-bold mt-1 text-xs truncate" title="${escapeHtml(u.day30_down)} down">
+                ↓ ${escapeHtml(u.day30_down)}
+              </div>
+              <div class="font-mono text-slate-400 text-xs truncate mt-0.5" title="${escapeHtml(u.day30_up)} up">
+                ↑ ${escapeHtml(u.day30_up)}
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div class="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 text-xs flex items-center justify-between gap-2">
-          <span class="text-slate-400 text-[11px] uppercase tracking-wider font-semibold">Password</span>
-          <span class="font-mono text-amber-400 font-bold select-all truncate">${safePwd || '••••••••'}</span>
-        </div>
-
-        <!-- Traffic Stats 3-Grid -->
-        <div class="grid grid-cols-3 gap-2 text-center text-[11px]">
-          <div class="p-2 bg-slate-900/40 rounded-lg border border-slate-800/80">
-            <div class="text-slate-400 text-[10px]">1 Day</div>
-            <div class="font-mono text-slate-200 font-semibold mt-0.5 truncate">${escapeHtml(u.day1_down)}</div>
-          </div>
-          <div class="p-2 bg-slate-900/40 rounded-lg border border-slate-800/80">
-            <div class="text-slate-400 text-[10px]">7 Days</div>
-            <div class="font-mono text-slate-200 font-semibold mt-0.5 truncate">${escapeHtml(u.day7_down)}</div>
-          </div>
-          <div class="p-2 bg-slate-900/40 rounded-lg border border-slate-800/80">
-            <div class="text-slate-400 text-[10px]">30 Days</div>
-            <div class="font-mono text-slate-200 font-semibold mt-0.5 truncate">${escapeHtml(u.day30_down)}</div>
-          </div>
-        </div>
-
-        <!-- Mobile Touch Action Buttons -->
-        <div class="grid grid-cols-3 gap-2 pt-1">
-          <button type="button" data-action="config" data-user="${safeName}" class="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow-md flex items-center justify-center gap-1.5 transition cursor-pointer">
+        <!-- Touch Actions: Share & Edit (44px min-touch) -->
+        <div class="grid grid-cols-2 gap-2.5 pt-2">
+          <button type="button" data-action="config" data-user="${safeName}" aria-label="Share and configure profile for ${safeName}" class="min-touch py-2.5 px-3 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-md flex items-center justify-center gap-1.5 transition cursor-pointer">
             <svg class="w-4 h-4 pointer-events-none shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"/></svg>
             <span class="pointer-events-none">Share</span>
           </button>
-          <button type="button" data-action="edit-pwd" data-user="${safeName}" class="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-amber-400 border border-slate-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer">
+          <button type="button" data-action="edit-pwd" data-user="${safeName}" aria-label="Edit password and notes for ${safeName}" class="min-touch py-2.5 px-3 min-h-[44px] bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-amber-400 border border-slate-700 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer">
             <svg class="w-4 h-4 pointer-events-none shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
             <span class="pointer-events-none">Edit</span>
           </button>
-          <button type="button" data-action="delete" data-user="${safeName}" class="py-2.5 px-3 bg-slate-800 hover:bg-red-500/20 active:bg-red-500/30 text-red-400 border border-slate-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer">
-            <svg class="w-4 h-4 pointer-events-none shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-            <span class="pointer-events-none">Delete</span>
-          </button>
         </div>
       `;
-      mobileList.appendChild(card);
+      if (cardsGrid) cardsGrid.appendChild(card);
+      else if (mobileList) mobileList.appendChild(card);
     }
   });
 }
 
-// Delegated click handler for user actions (Desktop Table + Mobile Cards)
+// Delegated click handler for user actions (Cards & Table)
 function handleUserActionClick(e) {
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
@@ -449,11 +584,20 @@ function handleUserActionClick(e) {
   if (!username) return;
 
   if (action === 'config') {
+    closeAllUserMenus();
     openConfigModal(username);
   } else if (action === 'edit-pwd') {
+    closeAllUserMenus();
     openEditPasswordModal(username);
   } else if (action === 'delete') {
+    closeAllUserMenus();
     openDeleteModal(username);
+  } else if (action === 'reveal-pwd') {
+    revealPassword(username);
+  } else if (action === 'copy-pwd') {
+    copyUserPassword(username);
+  } else if (action === 'toggle-menu') {
+    toggleUserMenu(username);
   }
 }
 
@@ -463,8 +607,12 @@ function handleUserActionClick(e) {
 function openAddUserModal() {
   document.getElementById('form-add-user')?.reset();
   const pwdEl = document.getElementById('add-password');
-  if (pwdEl) pwdEl.value = generatePassword(10);
+  if (pwdEl) pwdEl.value = generatePassword(12);
   openModal('modal-add-user');
+}
+
+function promptReloadServices() {
+  openModal('modal-reload');
 }
 
 async function openLogsModal() {
@@ -589,6 +737,7 @@ window.openAddUserModal = openAddUserModal;
 window.openLogsModal = openLogsModal;
 window.openSettingsModal = openSettingsModal;
 window.reloadServices = reloadServices;
+window.promptReloadServices = promptReloadServices;
 window.logoutPanel = logoutPanel;
 window.openNginxModal = openNginxModal;
 window.loadNginxInfo = loadNginxInfo;
@@ -766,7 +915,15 @@ function openEditPasswordModal(username) {
 
   const userObj = currentUserList.find(u => u.name === username);
   const pwdInput = document.getElementById('edit-new-password');
-  if (pwdInput) pwdInput.value = (userObj && userObj.password) ? userObj.password : generatePassword(10);
+  if (pwdInput) {
+    pwdInput.value = (userObj && userObj.password) ? userObj.password : generatePassword(12);
+    pwdInput.type = 'password';
+  }
+  const toggleBtn = document.querySelector('.btn-toggle-pwd[data-target="edit-new-password"]');
+  if (toggleBtn) {
+    toggleBtn.textContent = '👁️';
+    toggleBtn.setAttribute('aria-label', 'Toggle password visibility');
+  }
 
   const notesInput = document.getElementById('edit-user-notes');
   if (notesInput) notesInput.value = (userObj && userObj.notes) ? userObj.notes : '';
@@ -869,16 +1026,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Search filter
   document.getElementById('user-search')?.addEventListener('input', (e) => {
-    const query = e.target.value.toLowerCase().trim();
-    if (!query) {
-      renderUsers(currentUserList);
-      return;
-    }
-    const filtered = currentUserList.filter(u =>
-      u.name.toLowerCase().includes(query) ||
-      (u.notes && u.notes.toLowerCase().includes(query))
-    );
-    renderUsers(filtered);
+    currentSearchQuery = e.target.value.trim();
+    updateUsersView();
+  });
+
+  // Sort selector
+  document.getElementById('user-sort')?.addEventListener('change', (e) => {
+    currentSortOrder = e.target.value;
+    updateUsersView();
   });
 
   // Modal Close Buttons & Backdrop Click
@@ -897,7 +1052,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('btn-gen-pwd')?.addEventListener('click', () => {
     const pwdEl = document.getElementById('add-password');
-    if (pwdEl) pwdEl.value = generatePassword(10);
+    if (pwdEl) pwdEl.value = generatePassword(12);
   });
 
   document.getElementById('form-add-user')?.addEventListener('submit', async (e) => {
@@ -907,6 +1062,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const notes = document.getElementById('add-notes').value.trim();
 
     const submitBtn = document.getElementById('btn-submit-add-user');
+
+    // Enforce password strength: >= 10 characters
+    if (!password || password.length < 10) {
+      showToast('Password must be at least 10 characters long', 'error');
+      return;
+    }
+
     submitBtn.disabled = true;
     submitBtn.innerHTML = '<span class="animate-spin">⏳</span> Saving...';
 
@@ -1040,7 +1202,25 @@ document.addEventListener('DOMContentLoaded', () => {
   // Edit Password & Notes Modal
   document.getElementById('btn-gen-edit-pwd')?.addEventListener('click', () => {
     const pwdInput = document.getElementById('edit-new-password');
-    if (pwdInput) pwdInput.value = generatePassword(10);
+    if (pwdInput) pwdInput.value = generatePassword(12);
+  });
+
+  // Password Visibility Toggle for Add, Edit, and Settings dialogs
+  document.querySelectorAll('.btn-toggle-pwd').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-target');
+      const input = document.getElementById(targetId);
+      if (!input) return;
+      if (input.type === 'password') {
+        input.type = 'text';
+        btn.textContent = '🙈';
+        btn.setAttribute('aria-label', 'Hide password');
+      } else {
+        input.type = 'password';
+        btn.textContent = '👁️';
+        btn.setAttribute('aria-label', 'Show password');
+      }
+    });
   });
 
   document.getElementById('form-edit-pwd')?.addEventListener('submit', async (e) => {
@@ -1048,6 +1228,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const password = document.getElementById('edit-new-password').value.trim();
     const notes = document.getElementById('edit-user-notes')?.value.trim() || '';
     if (!password || !activeEditPwdUsername) return;
+
+    if (password.length < 10) {
+      showToast('Password must be at least 10 characters long', 'error');
+      return;
+    }
 
     const submitBtn = document.getElementById('btn-submit-edit-pwd');
     submitBtn.disabled = true;
@@ -1080,6 +1265,12 @@ document.addEventListener('DOMContentLoaded', () => {
     } finally {
       btn.disabled = false;
     }
+  });
+
+  // Hot Reload Confirmation Modal
+  document.getElementById('btn-confirm-reload')?.addEventListener('click', async () => {
+    closeModal('modal-reload');
+    await reloadServices();
   });
 
   document.getElementById('btn-refresh-logs')?.addEventListener('click', loadLogs);
@@ -1117,6 +1308,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const admin_password = document.getElementById('settings-admin-password').value.trim();
     const server_host_override = document.getElementById('settings-server-override').value.trim();
     const panel_path = document.getElementById('settings-panel-path')?.value.trim() || '/portal';
+
+    if (admin_password && admin_password.length < 10) {
+      showToast('Admin password must be at least 10 characters long', 'error');
+      return;
+    }
 
     const submitBtn = document.getElementById('btn-submit-settings');
     submitBtn.disabled = true;

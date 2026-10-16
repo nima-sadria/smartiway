@@ -26,14 +26,40 @@ html, body {
   background-color: var(--bg-primary);
   color: var(--text-main);
   min-height: 100vh;
+  min-height: 100dvh;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
 }
 
-button, a {
+/* Accessibility: Focus visible outline on interactive elements */
+:focus-visible {
+  outline: 2px solid #3b82f6 !important;
+  outline-offset: 2px !important;
+}
+
+button, a, input, select, textarea {
   touch-action: manipulation;
+}
+
+button, a {
   cursor: pointer;
+}
+
+/* Mobile input zoom prevention & minimum touch targets */
+input, select, textarea {
+  font-size: 16px !important;
+}
+
+/* Minimum 44x44px target utility */
+.min-touch,
+button.min-touch,
+a.min-touch {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* Glassmorphism Card */
@@ -54,7 +80,7 @@ pre.code-block {
   border-radius: 10px;
   padding: 10px 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
   color: #38bdf8;
   overflow-x: auto;
@@ -159,7 +185,7 @@ pre.code-block {
   transform: translateY(0);
 }
 
-/* Modal Backdrop & Dialog */
+/* Modal Backdrop & Dialog (100dvh + Safe Area Support) */
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -174,6 +200,10 @@ pre.code-block {
   pointer-events: none;
   transition: opacity 0.2s ease-in-out;
   padding: 16px;
+  padding-top: max(16px, env(safe-area-inset-top));
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
 }
 
 .modal-overlay.active {
@@ -187,7 +217,8 @@ pre.code-block {
   border-radius: 18px;
   width: 100%;
   max-width: 580px;
-  max-height: 90vh;
+  max-height: 88vh;
+  max-height: 88dvh;
   overflow-y: auto;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
   transform: translateY(8px) scale(0.98);
@@ -200,7 +231,8 @@ pre.code-block {
 
 /* QR Code Containers */
 #qr-container,
-#sub-qr-container {
+#sub-qr-container,
+#wa-qr-container {
   display: flex;
   justify-content: center;
   align-items: center;
@@ -209,6 +241,26 @@ pre.code-block {
   border-radius: 14px;
   width: fit-content;
   margin: 0 auto;
+}
+
+/* More Actions Dropdown Menu */
+.user-menu-dropdown {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  margin-top: 6px;
+  min-width: 170px;
+  background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 12px;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.65);
+  z-index: 50;
+  display: none;
+  overflow: hidden;
+}
+
+.user-menu-dropdown.show {
+  display: block;
 }
 
 /* ========================================================
@@ -230,12 +282,13 @@ html.light body {
 }
 
 html.light header {
-  background-color: rgba(255, 255, 255, 0.92) !important;
+  background-color: rgba(255, 255, 255, 0.95) !important;
   border-bottom-color: #cbd5e1 !important;
 }
 
 html.light .glass-card,
-html.light .modal-content {
+html.light .modal-content,
+html.light .user-menu-dropdown {
   background: #ffffff !important;
   border: 1px solid #cbd5e1 !important;
   box-shadow: 0 6px 18px -4px rgba(15, 23, 42, 0.08) !important;
@@ -343,8 +396,9 @@ html.light #toast {
     border-bottom-right-radius: 0 !important;
     border-top-left-radius: 20px !important;
     border-top-right-radius: 20px !important;
-    max-height: 92vh !important;
-    padding: 1.15rem 1rem 1.5rem 1rem !important;
+    max-height: 90vh !important;
+    max-height: 90dvh !important;
+    padding: 1.15rem 1rem 1.75rem 1rem !important;
     width: 100% !important;
     max-width: 100% !important;
   }
@@ -354,5 +408,31 @@ html.light #toast {
     right: 12px;
     bottom: 14px;
     min-width: 0;
+  }
+}
+
+/* ========================================================
+   Desktop Grid Breakpoint (>= 1024px)
+   ======================================================== */
+@media (min-width: 1024px) {
+  #users-cards-grid {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)) !important;
+    gap: 1.25rem !important;
+  }
+}
+
+/* ========================================================
+   Accessibility: Prefers-Reduced-Motion
+   ======================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .pulse-green, .pulse-red {
+    animation: none !important;
   }
 }

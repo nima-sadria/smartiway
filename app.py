@@ -754,6 +754,33 @@ class UnifiedUserManager:
 SESSIONS = {}
 SESSIONS_LOCK = threading.Lock()
 
+# Rate limiting for login attempts (sliding window)
+LOGIN_ATTEMPTS = {}
+LOGIN_ATTEMPTS_LOCK = threading.Lock()
+MAX_LOGIN_FAILURES = 5
+LOGIN_LOCKOUT_SECONDS = 300  # 5 minutes
+
+def is_login_rate_limited(client_ip: str) -> bool:
+    now = time.time()
+    with LOGIN_ATTEMPTS_LOCK:
+        attempts = LOGIN_ATTEMPTS.get(client_ip, [])
+        recent = [t for t in attempts if now - t < LOGIN_LOCKOUT_SECONDS]
+        LOGIN_ATTEMPTS[client_ip] = recent
+        return len(recent) >= MAX_LOGIN_FAILURES
+
+def record_login_failure(client_ip: str):
+    now = time.time()
+    with LOGIN_ATTEMPTS_LOCK:
+        attempts = LOGIN_ATTEMPTS.get(client_ip, [])
+        recent = [t for t in attempts if now - t < LOGIN_LOCKOUT_SECONDS]
+        recent.append(now)
+        LOGIN_ATTEMPTS[client_ip] = recent
+
+def record_login_success(client_ip: str):
+    with LOGIN_ATTEMPTS_LOCK:
+        if client_ip in LOGIN_ATTEMPTS:
+            del LOGIN_ATTEMPTS[client_ip]
+
 def create_session(username: str) -> str:
     token = secrets.token_hex(24)
     expires = time.time() + (CONFIG.get("session_timeout_days", 7) * 86400)
@@ -1150,6 +1177,8 @@ def render_nginx_gateway_page(server_host: str) -> str:
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#020617">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23059669'/%3E%3Ctext x='32' y='45' font-size='34' font-family='sans-serif' font-weight='bold' fill='%23ffffff' text-anchor='middle'%3EN%3C/text%3E%3C/svg%3E">
   <title>Welcome to nginx! &bull; {server_host}</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
@@ -1157,6 +1186,8 @@ def render_nginx_gateway_page(server_host: str) -> str:
       background: radial-gradient(circle at top, #0f172a 0%, #020617 100%);
       color: #f8fafc;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      min-height: 100dvh;
     }}
     .nginx-card {{
       background: rgba(15, 23, 42, 0.88);
@@ -1164,24 +1195,27 @@ def render_nginx_gateway_page(server_host: str) -> str:
       border: 1px solid rgba(148, 163, 184, 0.16);
       box-shadow: 0 20px 45px -15px rgba(0, 0, 0, 0.7);
     }}
+    input, select, button {{
+      touch-action: manipulation;
+    }}
   </style>
 </head>
-<body class="min-h-screen flex flex-col justify-between p-4 sm:p-8">
+<body class="min-h-screen min-h-[100dvh] flex flex-col justify-between p-4 sm:p-8">
   <div class="max-w-4xl mx-auto w-full pt-4 flex items-center justify-between border-b border-slate-800/80 pb-4">
     <div class="flex items-center gap-3">
-      <div class="w-9 h-9 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold font-mono text-lg">N</div>
+      <div class="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold font-mono text-lg shrink-0">N</div>
       <div>
         <div class="font-bold text-white text-sm sm:text-base tracking-tight">nginx/1.24.0 (Ubuntu) &bull; {server_host}</div>
-        <div class="text-[11px] text-slate-400">Reverse Proxy &bull; Certbot Let's Encrypt TLS 1.3 Active</div>
+        <div class="text-xs text-slate-400">Reverse Proxy &bull; Certbot Let's Encrypt TLS 1.3 Active</div>
       </div>
     </div>
-    <span class="px-2.5 py-1 rounded-full text-[11px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">HTTPS ONLINE</span>
+    <span class="px-3 py-1 rounded-full text-xs font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">HTTPS ONLINE</span>
   </div>
 
   <div class="my-auto py-8 flex items-center justify-center">
     <div class="nginx-card rounded-2xl w-full max-w-md p-6 sm:p-8">
       <div class="flex items-center gap-3 mb-5">
-        <div class="w-11 h-11 rounded-2xl bg-emerald-600 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-emerald-600/30">
+        <div class="w-11 h-11 rounded-2xl bg-emerald-600 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-emerald-600/30 shrink-0">
           N
         </div>
         <div>
@@ -1190,7 +1224,7 @@ def render_nginx_gateway_page(server_host: str) -> str:
         </div>
       </div>
 
-      <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 mb-5">
+      <div class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 leading-relaxed mb-5">
         If you see this page, the <b>nginx</b> web server and <b>Certbot SSL</b> are successfully installed and working on <b>{server_host}</b>. Sign in below to manage server settings.
       </div>
 
@@ -1198,21 +1232,21 @@ def render_nginx_gateway_page(server_host: str) -> str:
 
       <form id="gw-form" class="space-y-4">
         <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
-          <input type="text" id="gw-user" required autocomplete="username" class="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500" placeholder="Administrator">
+          <label for="gw-user" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
+          <input type="text" id="gw-user" name="username" required autocomplete="username" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-emerald-500" placeholder="Administrator">
         </div>
         <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
-          <input type="password" id="gw-pass" required autocomplete="current-password" class="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500" placeholder="••••••••">
+          <label for="gw-pass" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
+          <input type="password" id="gw-pass" name="password" required autocomplete="current-password" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-emerald-500" placeholder="••••••••">
         </div>
-        <button type="submit" id="gw-btn" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-semibold rounded-xl shadow-lg shadow-emerald-600/25 transition text-sm">
+        <button type="submit" id="gw-btn" style="min-height: 44px;" class="w-full py-3 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-semibold rounded-xl shadow-lg shadow-emerald-600/25 transition text-sm flex items-center justify-center">
           Sign In to Server
         </button>
       </form>
     </div>
   </div>
 
-  <div class="max-w-4xl mx-auto w-full text-center text-xs text-slate-500 border-t border-slate-900 pt-4">
+  <div class="max-w-4xl mx-auto w-full text-center text-xs text-slate-400 border-t border-slate-900 pt-4">
     Thank you for using nginx. &bull; Certbot TLS/SSL Enabled
   </div>
 
@@ -2217,6 +2251,21 @@ class APIHandler(BaseHTTPRequestHandler):
             msg = " ".join(str(a) for a in args)
         sys.stdout.write(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}\n")
 
+    def get_client_ip(self) -> str:
+        xff = self.headers.get("X-Forwarded-For")
+        if xff:
+            return xff.split(",")[0].strip()
+        x_real = self.headers.get("X-Real-IP")
+        if x_real:
+            return x_real.strip()
+        return self.client_address[0] if self.client_address else "127.0.0.1"
+
+    def end_headers(self):
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Robots-Tag", "noindex")
+        super().end_headers()
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -2304,7 +2353,7 @@ class APIHandler(BaseHTTPRequestHandler):
     def read_json_body(self) -> dict:
         return self.read_request_body()
 
-    def serve_file(self, file_path: str, content_type: str):
+    def serve_file(self, file_path: str, content_type: str, extra_headers: list = None):
         if not os.path.exists(file_path):
             self.send_error(404, "File not found")
             return
@@ -2315,6 +2364,9 @@ class APIHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            if extra_headers:
+                for k, v in extra_headers:
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(content)
         except Exception as e:
@@ -2345,7 +2397,21 @@ class APIHandler(BaseHTTPRequestHandler):
 
         # 2. Custom Secret Dashboard Path (e.g. /portal, /panel, /admin) -> Serves Main Proxy Manager Dashboard UI
         if path in [panel_path, "/portal", "/panel", "/admin", "/index.html"]:
-            return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
+            if not self.is_authenticated(url):
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                self.end_headers()
+                return
+            extra_hdrs = []
+            qs = urllib.parse.parse_qs(url.query) if url else {}
+            token_param = qs.get("token", [None])[0]
+            if token_param and hmac.compare_digest(token_param, CONFIG.get("api_token", "")):
+                token = create_session(CONFIG.get("admin_username", "admin"))
+                max_age = CONFIG.get('session_timeout_days', 7) * 86400
+                extra_hdrs.append(("Set-Cookie", f"3x-ui={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"))
+                extra_hdrs.append(("Set-Cookie", f"mieru_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"))
+            return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8", extra_headers=extra_hdrs)
 
         elif path == "/favicon.ico":
             svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2563eb"/><text x="32" y="45" font-size="34" font-family="sans-serif" font-weight="bold" fill="#ffffff" text-anchor="middle">&#35211;</text></svg>'
@@ -2790,15 +2856,25 @@ class APIHandler(BaseHTTPRequestHandler):
 
         # Public Auth API & 3X-UI Login
         if path in ["/login", "/api/auth/login"]:
+            client_ip = self.get_client_ip()
+            if is_login_rate_limited(client_ip):
+                return self.send_json({
+                    "success": False,
+                    "error": "Too many failed login attempts. Please wait 5 minutes before trying again.",
+                    "msg": "Too many failed login attempts. Please wait 5 minutes."
+                }, status=429)
+
             username = data.get("username", "").strip()
             password = data.get("password", "").strip()
             
             if username == CONFIG.get("admin_username") and verify_password(
                 password, CONFIG.get("admin_password_hash"), CONFIG.get("admin_salt")
             ):
+                record_login_success(client_ip)
                 token = create_session(username)
-                cookie_val = f"3x-ui={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age={CONFIG.get('session_timeout_days', 7)*86400}"
-                cookie_val2 = f"mieru_session={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age={CONFIG.get('session_timeout_days', 7)*86400}"
+                max_age = CONFIG.get('session_timeout_days', 7) * 86400
+                cookie_val = f"3x-ui={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
+                cookie_val2 = f"mieru_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
                 
                 if path == "/login":
                     return self.send_json({
@@ -2816,6 +2892,7 @@ class APIHandler(BaseHTTPRequestHandler):
                         "panel_path": get_panel_path()
                     }, headers={"Set-Cookie": cookie_val2})
             else:
+                record_login_failure(client_ip)
                 if path == "/login":
                     return self.send_json({
                         "success": False,
@@ -2828,7 +2905,7 @@ class APIHandler(BaseHTTPRequestHandler):
         if path == "/api/auth/logout":
             token = self.get_cookie("mieru_session") or self.get_cookie("3x-ui")
             destroy_session(token)
-            cookie_val = "mieru_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"
+            cookie_val = "mieru_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"
             return self.send_json({
                 "success": True,
                 "message": "Logged out"
@@ -2879,8 +2956,8 @@ class APIHandler(BaseHTTPRequestHandler):
             if not all(c.isalnum() or c in "_-." for c in username):
                 return self.send_error_json("Username can only contain letters, numbers, hyphens, and underscores")
 
-            if not password or len(password) < 1:
-                return self.send_error_json("Password cannot be empty")
+            if not password or len(password) < 10:
+                return self.send_error_json("Password must be at least 10 characters long")
 
             try:
                 cfg = MitaCLI.get_config()
@@ -2913,8 +2990,8 @@ class APIHandler(BaseHTTPRequestHandler):
                 uname = parts[3]
                 new_pwd = data.get("password", "").strip()
                 new_notes = data.get("notes")
-                if not new_pwd:
-                    return self.send_error_json("Password cannot be empty")
+                if not new_pwd or len(new_pwd) < 10:
+                    return self.send_error_json("Password must be at least 10 characters long")
                 
                 try:
                     meta = load_users_meta()
