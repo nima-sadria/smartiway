@@ -433,31 +433,31 @@
 
       <!-- Config Tabs (9 Tabs with horizontal scroll) -->
       <div class="flex border-b border-slate-800 mb-4 text-xs font-medium overflow-x-auto no-scrollbar gap-1 pb-0.5">
-        <button type="button" id="tab-btn-sub" class="px-3 py-2 text-blue-400 border-b-2 border-blue-500 font-semibold whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-sub" class="px-3 py-2 text-blue-400 border-b-2 border-blue-500 font-semibold whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>🌟 Universal Link</span>
         </button>
-        <button type="button" id="tab-btn-multi" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-multi" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>🚀 VLESS / HTTPS / SS</span>
         </button>
-        <button type="button" id="tab-btn-whatsapp" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-whatsapp" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>💬 WhatsApp Proxy</span>
         </button>
-        <button type="button" id="tab-btn-tunnel" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-tunnel" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>📱 HTTP Injector / NPV</span>
         </button>
-        <button type="button" id="tab-btn-clash" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-clash" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>⚡ Clash YAML</span>
         </button>
-        <button type="button" id="tab-btn-sshuttle" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-sshuttle" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>💻 sshuttle</span>
         </button>
-        <button type="button" id="tab-btn-smtp" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-smtp" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>✉️ SMTP Tunnel</span>
         </button>
-        <button type="button" id="tab-btn-simple" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-simple" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>⚙️ Mieru</span>
         </button>
-        <button type="button" id="tab-btn-json" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+        <button type="button" id="tab-btn-json" class="px-3 py-2 text-slate-400 hover:text-slate-200 whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
           <span>📄 JSON</span>
         </button>
       </div>
@@ -473,10 +473,10 @@
         </div>
 
         <div>
-          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Subscription URL (irtouk.uk/sub/...)</label>
+          <label for="config-sub-link" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Subscription URL (irtouk.uk/sub/...)</label>
           <div class="flex items-stretch gap-2">
             <input id="config-sub-link" type="text" readonly class="flex-1 min-w-0 px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-emerald-400 focus:outline-none select-all">
-            <button type="button" id="btn-copy-sub-link" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs font-semibold transition shadow-sm shrink-0">
+            <button type="button" id="btn-copy-sub-link" aria-label="Copy subscription link" class="min-touch px-4 py-2.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs font-semibold transition shadow-sm shrink-0 cursor-pointer">
               Copy
             </button>
           </div>
@@ -511,7 +511,7 @@
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-emerald-400 font-semibold">VLESS + WebSocket + TLS (Port 443)</span>
-            <button type="button" id="btn-copy-vless" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <button type="button" id="btn-copy-vless" aria-label="Copy VLESS link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <div id="config-vless-link" class="code-box p-2 text-xs truncate select-all"></div>
         </div>
@@ -519,7 +519,7 @@
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-cyan-400 font-semibold">Trojan + WebSocket + TLS (Port 443)</span>
-            <button type="button" id="btn-copy-trojan" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <button type="button" id="btn-copy-trojan" aria-label="Copy Trojan link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <div id="config-trojan-link" class="code-box p-2 text-xs truncate select-all"></div>
         </div>
@@ -527,7 +527,7 @@
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-purple-400 font-semibold">VMess + WebSocket + TLS (Port 443)</span>
-            <button type="button" id="btn-copy-vmess" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <button type="button" id="btn-copy-vmess" aria-label="Copy VMess link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <div id="config-vmess-link" class="code-box p-2 text-xs truncate select-all"></div>
         </div>
@@ -535,7 +535,7 @@
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-pink-400 font-semibold">HTTPS CONNECT Proxy + TLS (Port 8448)</span>
-            <button type="button" id="btn-copy-https-proxy" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <button type="button" id="btn-copy-https-proxy" aria-label="Copy HTTPS Proxy link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <div id="config-https-proxy-link" class="code-box p-2 text-xs truncate select-all"></div>
         </div>
@@ -543,7 +543,7 @@
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-amber-400 font-semibold">Shadowsocks AES-128-GCM (Port 8388)</span>
-            <button type="button" id="btn-copy-ss" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <button type="button" id="btn-copy-ss" aria-label="Copy Shadowsocks link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <div id="config-ss-link" class="code-box p-2 text-xs truncate select-all"></div>
         </div>
@@ -551,7 +551,7 @@
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-blue-400 font-semibold">SSH Tunnel Links (Port 22 & 2222)</span>
-            <button type="button" id="btn-copy-ssh-link" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <button type="button" id="btn-copy-ssh-link" aria-label="Copy SSH tunnel link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <div id="config-ssh-link" class="code-box p-2 text-xs truncate select-all"></div>
         </div>
@@ -567,7 +567,7 @@
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-emerald-400 font-semibold">1-Click WhatsApp Proxy Link:</span>
-            <button type="button" id="btn-copy-wa-link" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 text-xs font-semibold">Copy Link</button>
+            <button type="button" id="btn-copy-wa-link" aria-label="Copy WhatsApp proxy link" class="min-touch px-2.5 py-1 rounded-lg bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 text-xs font-semibold cursor-pointer">Copy Link</button>
           </div>
           <div id="config-wa-link" class="code-box p-2.5 text-xs truncate select-all text-emerald-300 font-mono"></div>
         </div>
@@ -588,7 +588,7 @@
         </div>
 
         <div class="flex justify-center pt-1">
-          <a id="btn-open-wa-link" href="#" target="_blank" rel="noopener noreferrer" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-emerald-600/30 flex items-center gap-2 transition">
+          <a id="btn-open-wa-link" href="#" target="_blank" rel="noopener noreferrer" class="min-touch px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-emerald-600/30 flex items-center gap-2 transition cursor-pointer">
             <span>💬 Open Directly in WhatsApp</span>
           </a>
         </div>
@@ -612,7 +612,7 @@
               <div class="text-[10px] text-slate-400 uppercase font-semibold">SSH Host</div>
               <div id="tunnel-host-display" class="font-mono text-emerald-400 font-bold select-all mt-0.5">irtouk.uk</div>
             </div>
-            <button type="button" id="btn-copy-tunnel-host" class="px-2.5 py-1 rounded-lg bg-slate-800 text-blue-400 text-xs font-medium">Copy</button>
+            <button type="button" id="btn-copy-tunnel-host" aria-label="Copy SSH tunnel host" class="min-touch px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 text-xs font-medium cursor-pointer">Copy</button>
           </div>
           <div class="p-3 bg-slate-900/60 rounded-xl border border-slate-800">
             <div class="text-[10px] text-slate-400 uppercase font-semibold">SSH Ports</div>
@@ -623,21 +623,21 @@
               <div class="text-[10px] text-slate-400 uppercase font-semibold">Username</div>
               <div id="tunnel-user-display" class="font-mono text-white font-bold select-all mt-0.5"></div>
             </div>
-            <button type="button" id="btn-copy-tunnel-user" class="px-2.5 py-1 rounded-lg bg-slate-800 text-blue-400 text-xs font-medium">Copy</button>
+            <button type="button" id="btn-copy-tunnel-user" aria-label="Copy SSH tunnel username" class="min-touch px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 text-xs font-medium cursor-pointer">Copy</button>
           </div>
           <div class="p-3 bg-slate-900/60 rounded-xl border border-slate-800 flex items-center justify-between">
             <div>
               <div class="text-[10px] text-slate-400 uppercase font-semibold">Password</div>
               <div id="tunnel-pass-display" class="font-mono text-amber-400 font-bold select-all mt-0.5"></div>
             </div>
-            <button type="button" id="btn-copy-tunnel-pass" class="px-2.5 py-1 rounded-lg bg-slate-800 text-blue-400 text-xs font-medium">Copy</button>
+            <button type="button" id="btn-copy-tunnel-pass" aria-label="Copy SSH tunnel password" class="min-touch px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 text-xs font-medium cursor-pointer">Copy</button>
           </div>
         </div>
 
         <div>
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="text-slate-400 font-semibold">Custom Payload (HTTP Injector):</span>
-            <button type="button" id="btn-copy-tunnel-payload" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy Payload</button>
+            <button type="button" id="btn-copy-tunnel-payload" aria-label="Copy HTTP Injector custom payload" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy Payload</button>
           </div>
           <pre id="tunnel-payload-display" class="code-box p-2.5 text-xs font-mono select-all overflow-x-auto whitespace-pre-wrap"></pre>
         </div>
@@ -652,8 +652,8 @@
 
         <div>
           <div class="flex items-center justify-between mb-1.5">
-            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Mieru Share Link (TCP + UDP)</label>
-            <button type="button" id="btn-copy-simple-link" class="px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold">Copy Link</button>
+            <label for="config-simple-link" class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Mieru Share Link (TCP + UDP)</label>
+            <button type="button" id="btn-copy-simple-link" aria-label="Copy Mieru share link" class="min-touch px-3 py-1 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-lg text-xs font-semibold transition cursor-pointer">Copy Link</button>
           </div>
           <textarea id="config-simple-link" rows="3" readonly class="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-emerald-400 focus:outline-none select-all"></textarea>
         </div>
@@ -663,7 +663,7 @@
       <div id="tab-content-clash" class="hidden space-y-3">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs text-slate-400">Full Clash / Mihomo YAML profile:</span>
-          <button type="button" id="btn-copy-clash" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shrink-0">Copy YAML</button>
+          <button type="button" id="btn-copy-clash" aria-label="Copy Clash YAML configuration" class="min-touch px-3 py-1.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-lg text-xs font-semibold shrink-0 cursor-pointer">Copy YAML</button>
         </div>
         <pre id="config-clash-yaml" class="code-block h-60"></pre>
       </div>
@@ -677,16 +677,16 @@
 
         <div>
           <div class="flex items-center justify-between mb-1">
-            <label class="text-xs font-semibold uppercase tracking-wider text-slate-400">Port 22 Command</label>
-            <button type="button" id="btn-copy-sshuttle-22" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Port 22 Command</span>
+            <button type="button" id="btn-copy-sshuttle-22" aria-label="Copy SSH port 22 command" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <pre id="config-sshuttle-cmd-22" class="code-block font-mono text-emerald-400 text-xs p-3"></pre>
         </div>
 
         <div>
           <div class="flex items-center justify-between mb-1">
-            <label class="text-xs font-semibold uppercase tracking-wider text-slate-400">Port 2222 Command (Alt Port)</label>
-            <button type="button" id="btn-copy-sshuttle-2222" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Port 2222 Command (Alt Port)</span>
+            <button type="button" id="btn-copy-sshuttle-2222" aria-label="Copy SSH port 2222 command" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <pre id="config-sshuttle-cmd-2222" class="code-block font-mono text-emerald-400 text-xs p-3"></pre>
         </div>
@@ -709,16 +709,16 @@
 
         <div>
           <div class="flex items-center justify-between mb-1">
-            <label class="text-xs font-semibold uppercase tracking-wider text-slate-400">Run Command</label>
-            <button type="button" id="btn-copy-smtp-cmd" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Run Command</span>
+            <button type="button" id="btn-copy-smtp-cmd" aria-label="Copy SMTP run command" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
           </div>
           <pre id="config-smtp-cmd" class="code-block font-mono text-emerald-400 text-xs p-3">python3 client.py -c config.yaml</pre>
         </div>
 
         <div>
           <div class="flex items-center justify-between mb-1">
-            <label class="text-xs font-semibold uppercase tracking-wider text-slate-400">Client config.yaml</label>
-            <button type="button" id="btn-copy-smtp-yaml" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy YAML</button>
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Client config.yaml</span>
+            <button type="button" id="btn-copy-smtp-yaml" aria-label="Copy SMTP client config" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy YAML</button>
           </div>
           <pre id="config-smtp-yaml" class="code-block h-36 font-mono text-xs"></pre>
         </div>
@@ -729,8 +729,8 @@
         <div class="flex items-center justify-between flex-wrap gap-2">
           <span class="text-xs text-slate-400">Save to <code class="text-amber-400 font-mono">~/.mieru/mieru.json</code>:</span>
           <div class="flex gap-2">
-            <button type="button" id="btn-download-json" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold">Download .json</button>
-            <button type="button" id="btn-copy-json" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold">Copy JSON</button>
+            <button type="button" id="btn-download-json" aria-label="Download JSON configuration" class="min-touch px-3 py-1.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-lg text-xs font-semibold cursor-pointer">Download .json</button>
+            <button type="button" id="btn-copy-json" aria-label="Copy JSON configuration" class="min-touch px-3 py-1.5 bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold cursor-pointer">Copy JSON</button>
           </div>
         </div>
         <pre id="config-client-json" class="code-block h-60"></pre>
