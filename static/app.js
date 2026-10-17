@@ -48,7 +48,25 @@ function toggleTheme() {
   showToast(isLight ? 'Switched to Dark Mode' : 'Switched to Light Mode', 'info');
 }
 
+// Early attach all window methods so onclick handlers never encounter undefined
 window.toggleTheme = toggleTheme;
+window.openModal = openModal;
+window.closeModal = closeModal;
+window.openAddUserModal = openAddUserModal;
+window.openLogsModal = openLogsModal;
+window.openSettingsModal = openSettingsModal;
+window.reloadServices = reloadServices;
+window.promptReloadServices = promptReloadServices;
+window.logoutPanel = logoutPanel;
+window.openNginxModal = openNginxModal;
+window.loadNginxInfo = loadNginxInfo;
+window.saveNginxConfig = saveNginxConfig;
+window.nginxAction = nginxAction;
+window.openConfigModal = openConfigModal;
+window.openEditPasswordModal = openEditPasswordModal;
+window.openDeleteModal = openDeleteModal;
+window.openDnsModal = openDnsModal;
+window.runDnsTest = runDnsTest;
 
 // ==========================================
 // Toast Notification Utility
@@ -1010,6 +1028,16 @@ document.addEventListener('DOMContentLoaded', () => {
   // Delegated User Table & Mobile Card clicks
   document.getElementById('users-table-body')?.addEventListener('click', handleUserActionClick);
   document.getElementById('users-mobile-list')?.addEventListener('click', handleUserActionClick);
+
+  // Direct Event Listeners for Toolbar and Action Buttons
+  document.getElementById('btn-add-user')?.addEventListener('click', openAddUserModal);
+  document.getElementById('btn-settings')?.addEventListener('click', openSettingsModal);
+  document.getElementById('btn-logs')?.addEventListener('click', openLogsModal);
+  document.getElementById('btn-reload')?.addEventListener('click', promptReloadServices);
+  document.getElementById('btn-logout')?.addEventListener('click', logoutPanel);
+  document.getElementById('btn-nginx-ui')?.addEventListener('click', openNginxModal);
+  document.getElementById('btn-dns-shield')?.addEventListener('click', openDnsModal);
+  document.getElementById('theme-toggle')?.addEventListener('click', toggleTheme);
 
   // Interactive Service Cards (Mieru, Sing-box, WhatsApp, SSH, SMTP)
   document.querySelectorAll('[data-service-tab]').forEach(card => {
