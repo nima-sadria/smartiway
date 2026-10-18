@@ -1022,6 +1022,11 @@ window.runDnsTest = runDnsTest;
 // Initialize All Event Listeners on DOM Ready
 // ==========================================
 document.addEventListener('DOMContentLoaded', () => {
+  if (window.location.search) {
+    try {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } catch (_) {}
+  }
   initTheme();
   checkAuth();
 
@@ -1365,8 +1370,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // Login Form
   document.getElementById('form-login')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const username = document.getElementById('login-username').value.trim();
-    const password = document.getElementById('login-password').value.trim();
+    e.stopPropagation();
+    const userEl = document.getElementById('login-username');
+    const passEl = document.getElementById('login-password');
+    const username = userEl ? userEl.value.trim() : '';
+    const password = passEl ? passEl.value.trim() : '';
+    if (passEl) passEl.value = '';
     const errBox = document.getElementById('login-error');
     const errText = document.getElementById('login-error-text');
 
@@ -1377,6 +1386,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     try {
       await apiCall('/api/auth/login', 'POST', { username, password });
+      if (window.location.search) {
+        try { window.history.replaceState({}, document.title, window.location.pathname); } catch (_) {}
+      }
       showDashboardView();
       await refreshDashboard();
     } catch (err) {

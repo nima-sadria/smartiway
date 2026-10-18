@@ -1093,10 +1093,15 @@ stealth:
 """
     smtp_run_cmd = "python3 client.py -c config.yaml"
 
+    meta_dict = load_users_meta()
+    sub_tok = meta_dict.get(username, {}).get("sub_token", "")
+    token_qs = f"?token={sub_tok}" if sub_tok else ""
+    token_and = f"&token={sub_tok}" if sub_tok else ""
+
     # 12. Unified Subscription URLs & One-Click Imports
-    sub_url = f"https://{server_host}/sub/{username}"
-    sub_clash_url = f"https://{server_host}/sub/{username}?format=clash"
-    sub_base64_url = f"https://{server_host}/sub/{username}?format=base64"
+    sub_url = f"https://{server_host}/sub/{username}{token_qs}"
+    sub_clash_url = f"https://{server_host}/sub/{username}?format=clash{token_and}"
+    sub_base64_url = f"https://{server_host}/sub/{username}?format=base64{token_and}"
     clash_import = f"clash://install-config?url={urllib.parse.quote(sub_clash_url, safe='')}&name={urllib.parse.quote(f'irtouk-{username}', safe='')}"
     shadowrocket_import = f"sub://{base64.b64encode(sub_base64_url.encode('utf-8')).decode('utf-8')}"
 
@@ -1161,7 +1166,7 @@ stealth:
             "run_cmd": smtp_run_cmd,
             "server_port": 587,
             "socks_proxy": "127.0.0.1:1080",
-            "download_url": f"/api/smtp-tunnel/package/{username}"
+            "download_url": f"/api/smtp-tunnel/package/{username}{token_qs}"
         }
     }
 
@@ -1178,6 +1183,7 @@ def render_nginx_gateway_page(server_host: str) -> str:
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#020617">
+  <meta name="referrer" content="no-referrer">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23059669'/%3E%3Ctext x='32' y='45' font-size='34' font-family='sans-serif' font-weight='bold' fill='%23ffffff' text-anchor='middle'%3EN%3C/text%3E%3C/svg%3E">
   <title>Welcome to nginx! &bull; {server_host}</title>
   <script src="https://cdn.tailwindcss.com"></script>
@@ -1230,7 +1236,7 @@ def render_nginx_gateway_page(server_host: str) -> str:
 
       <div id="gw-error" class="hidden mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs"></div>
 
-      <form id="gw-form" class="space-y-4">
+      <form id="gw-form" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
         <div>
           <label for="gw-user" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
           <input type="text" id="gw-user" name="username" required autocomplete="username" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-emerald-500" placeholder="Administrator">
@@ -1251,10 +1257,19 @@ def render_nginx_gateway_page(server_host: str) -> str:
   </div>
 
   <script>
+    if (window.location.search) {{
+      try {{ window.history.replaceState({{}}, document.title, window.location.pathname); }} catch (_) {{}}
+    }}
     document.getElementById('gw-form').addEventListener('submit', async (e) => {{
       e.preventDefault();
+      e.stopPropagation();
       const errEl = document.getElementById('gw-error');
       const btn = document.getElementById('gw-btn');
+      const userEl = document.getElementById('gw-user');
+      const passEl = document.getElementById('gw-pass');
+      const username = userEl ? userEl.value.trim() : '';
+      const password = passEl ? passEl.value.trim() : '';
+      if (passEl) passEl.value = '';
       errEl.classList.add('hidden');
       btn.disabled = true;
       btn.textContent = 'Authenticating...';
@@ -1262,10 +1277,7 @@ def render_nginx_gateway_page(server_host: str) -> str:
         const res = await fetch('/api/auth/login', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{
-            username: document.getElementById('gw-user').value.trim(),
-            password: document.getElementById('gw-pass').value.trim()
-          }})
+          body: JSON.stringify({{ username, password }})
         }});
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Authentication failed');
@@ -1313,6 +1325,7 @@ def render_subscription_page(username: str, configs: dict, stats: dict, server_h
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
   <title>Universal Subscription &bull; {username}</title>
   <script src="https://cdn.tailwindcss.com"></script>
@@ -2311,13 +2324,6 @@ class APIHandler(BaseHTTPRequestHandler):
             if expected and h_token and hmac.compare_digest(h_token, expected):
                 return True
 
-        # 3. Query param token (?token=...)
-        if url:
-            qs = urllib.parse.parse_qs(url.query)
-            q_token = qs.get("token", [None])[0]
-            expected = CONFIG.get("api_token", "")
-            if expected and q_token and hmac.compare_digest(q_token, expected):
-                return True
 
         # 4. Session Cookies
         cookie_tokens = [self.get_cookie("mieru_session"), self.get_cookie("3x-ui"), self.get_cookie("session")]
@@ -2378,6 +2384,16 @@ class APIHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(url.query) if url.query else {}
+
+        # Security: Immediately redirect and strip any sensitive credentials in GET query strings
+        if any(k.lower() in qs for k in ["password", "pass", "pwd", "user", "username", "secret"]):
+            self.send_response(302)
+            self.send_header("Location", url.path or "/")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.end_headers()
+            return
+
         path = url.path.rstrip("/")
         if not path:
             path = "/"
@@ -2395,23 +2411,15 @@ class APIHandler(BaseHTTPRequestHandler):
             self.wfile.write(html)
             return
 
-        # 2. Custom Secret Dashboard Path (e.g. /portal, /panel, /admin) -> Serves Main Proxy Manager Dashboard UI
-        if path in [panel_path, "/portal", "/panel", "/admin", "/index.html"]:
+        # 2. Custom Secret Dashboard Path -> Serves Main Proxy Manager Dashboard UI
+        if path == panel_path or (panel_path == "/portal" and path == "/index.html"):
             if not self.is_authenticated(url):
                 self.send_response(302)
                 self.send_header("Location", "/")
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
                 self.end_headers()
                 return
-            extra_hdrs = []
-            qs = urllib.parse.parse_qs(url.query) if url else {}
-            token_param = qs.get("token", [None])[0]
-            if token_param and hmac.compare_digest(token_param, CONFIG.get("api_token", "")):
-                token = create_session(CONFIG.get("admin_username", "admin"))
-                max_age = CONFIG.get('session_timeout_days', 7) * 86400
-                extra_hdrs.append(("Set-Cookie", f"3x-ui={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"))
-                extra_hdrs.append(("Set-Cookie", f"mieru_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"))
-            return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8", extra_headers=extra_hdrs)
+            return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
 
         elif path == "/favicon.ico":
             svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2563eb"/><text x="32" y="45" font-size="34" font-family="sans-serif" font-weight="bold" fill="#ffffff" text-anchor="middle">&#35211;</text></svg>'
@@ -2438,7 +2446,7 @@ class APIHandler(BaseHTTPRequestHandler):
             uname = parts[2] if path.startswith("/sub/") else parts[3]
             return self.handle_subscription(uname, url)
 
-        # Client Package ZIP Download (Public for User Provisioning)
+        # Client Package ZIP Download (Protected: Admin Session or Valid Subscription Token)
         if path.startswith("/api/smtp-tunnel/package/"):
             uname = path.split("/")[-1]
             meta = load_users_meta()
@@ -2447,6 +2455,11 @@ class APIHandler(BaseHTTPRequestHandler):
             if uname not in meta and uname not in mita_unames:
                 return self.send_error_json(f"User '{uname}' not found", 404)
             u_meta = meta.get(uname, {})
+            stored_sub_token = u_meta.get("sub_token", "")
+            req_token = qs.get("token", [None])[0]
+            if not self.is_authenticated(url):
+                if not req_token or not stored_sub_token or not hmac.compare_digest(req_token, stored_sub_token):
+                    return self.send_error_json("Unauthorized: Valid subscription token or admin session required", 401)
             pwd = u_meta.get("password", "")
             server_ip = get_server_ip()
             zip_bytes = SmtpTunnelManager.build_client_zip(uname, pwd, server_ip)
@@ -2755,10 +2768,10 @@ class APIHandler(BaseHTTPRequestHandler):
         fmt = query.get("format", [None])[0]
         token = query.get("token", [None])[0]
 
-        # Optional token verification
+        # Enforce subscription token verification
         stored_token = u_meta.get("sub_token")
-        if token and stored_token and token != stored_token:
-            self.send_error(403, "Invalid subscription token")
+        if not stored_token or not token or not hmac.compare_digest(token, stored_token):
+            self.send_error(403, "Forbidden: A valid subscription token is required")
             return
 
         ua = self.headers.get("User-Agent", "").lower()

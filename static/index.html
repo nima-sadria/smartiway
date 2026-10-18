@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
   <meta name="theme-color" content="#020617">
+  <meta name="referrer" content="no-referrer">
   <link rel="icon" type="image/svg+xml" href="/favicon.ico">
   <title>Multi-Protocol Proxy & Tunnel Manager - irtouk.uk</title>
   <!-- Tailwind CSS CDN -->
@@ -52,7 +53,7 @@
         <span id="login-error-text">Invalid credentials</span>
       </div>
 
-      <form id="form-login" class="space-y-4">
+      <form id="form-login" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
         <div>
           <label for="login-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Username</label>
           <input type="text" id="login-username" name="username" required autocomplete="username" style="font-size: 16px; min-height: 44px;" class="w-full px-4 py-3 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-blue-500 transition-colors" placeholder="admin">
@@ -380,7 +381,7 @@
         <button type="button" aria-label="Close add user dialog" onclick="window.closeModal('modal-add-user')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
       </div>
 
-      <form id="form-add-user" class="space-y-4">
+      <form id="form-add-user" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
         <div>
           <label for="add-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
           <input type="text" id="add-username" name="username" required autocomplete="username" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white placeholder-slate-500 focus:outline-none focus:border-blue-500" placeholder="e.g. alice, phone_user, john" pattern="^[a-zA-Z0-9_\-\.]+$">
@@ -755,7 +756,7 @@
         <button type="button" aria-label="Close edit user dialog" onclick="window.closeModal('modal-edit-pwd')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
       </div>
 
-      <form id="form-edit-pwd" class="space-y-4">
+      <form id="form-edit-pwd" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
         <div>
           <div class="flex items-center justify-between mb-1.5">
             <label for="edit-new-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Password (min 10 chars)</label>
@@ -1002,7 +1003,7 @@
         <button type="button" aria-label="Close settings dialog" onclick="window.closeModal('modal-settings')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
       </div>
 
-      <form id="form-settings" class="space-y-3.5">
+      <form id="form-settings" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-3.5">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label for="settings-admin-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Admin Username</label>
