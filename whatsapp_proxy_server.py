@@ -18,6 +18,7 @@ MEDIA_UPSTREAM_PORT = 443
 
 CERT_FILE = os.environ.get("SMARTIWAY_TLS_CERTIFICATE", "")
 KEY_FILE = os.environ.get("SMARTIWAY_TLS_KEY", "")
+BIND_HOST = os.environ.get("SMARTIWAY_WHATSAPP_BIND", "0.0.0.0")
 
 async def pipe_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     try:
@@ -65,7 +66,7 @@ async def main():
         ssl_ctx.load_cert_chain(certfile=CERT_FILE, keyfile=KEY_FILE)
         srv_8443 = await asyncio.start_server(
             lambda r, w: handle_relay(r, w, CHAT_UPSTREAM_HOST, CHAT_UPSTREAM_PORT),
-            host="0.0.0.0",
+            host=BIND_HOST,
             port=8443,
             ssl=ssl_ctx
         )
@@ -75,7 +76,7 @@ async def main():
     # 2. Port 5222 (TCP Chat Relay)
     srv_5222 = await asyncio.start_server(
         lambda r, w: handle_relay(r, w, CHAT_UPSTREAM_HOST, CHAT_UPSTREAM_PORT),
-        host="0.0.0.0",
+        host=BIND_HOST,
         port=5222
     )
     servers.append(srv_5222)
@@ -84,7 +85,7 @@ async def main():
     # 3. Port 8199 (Media Relay)
     srv_8199 = await asyncio.start_server(
         lambda r, w: handle_relay(r, w, MEDIA_UPSTREAM_HOST, MEDIA_UPSTREAM_PORT),
-        host="0.0.0.0",
+        host=BIND_HOST,
         port=8199
     )
     servers.append(srv_8199)

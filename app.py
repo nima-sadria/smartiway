@@ -119,6 +119,37 @@ def save_users_meta(meta: dict):
     write_json(USERS_META_FILE, meta)
 
 
+INBOUND_LABELS = {
+    "vless": "VLESS", "trojan": "Trojan", "vmess": "VMess",
+    "shadowsocks": "Shadowsocks", "mieru": "Mieru (TCP / UDP)",
+    "https-proxy": "HTTPS CONNECT", "ssh": "SSH / sshuttle", "smtp": "SMTP Tunnel",
+}
+SING_BOX_INBOUNDS = frozenset(("vless", "trojan", "vmess", "shadowsocks", "https-proxy"))
+
+
+def assigned_inbounds(record):
+    return record.get("inbounds", INBOUND_LABELS.keys())
+
+
+def validate_inbound_selection(value, username):
+    if not isinstance(value, list) or not value or any(
+        not isinstance(item, str) or item not in INBOUND_LABELS for item in value
+    ) or len(set(value)) != len(value):
+        raise ValueError("Select one or more different supported inbounds.")
+    if "ssh" in value and not SSH_ACCOUNT.fullmatch(username):
+        raise ValueError("SSH requires a lowercase Linux account name.")
+    return [key for key in INBOUND_LABELS if key in value]
+
+
+def inbound_options():
+    mita, sing_box = unit_running(MitaCLI.SERVICE_NAME), unit_running(SingBoxManager.SERVICE_NAME)
+    available = {"mieru": mita, "ssh": CONFIG["manage_ssh"] and SshuttleManager.get_status() == "RUNNING",
+                 "smtp": unit_running(SmtpTunnelManager.SERVICE_NAME)}
+    available.update({key: sing_box for key in SING_BOX_INBOUNDS})
+    available["https-proxy"] = sing_box and bool(tls_files())
+    return [{"id": key, "label": label, "available": available[key]} for key, label in INBOUND_LABELS.items()]
+
+
 def make_user_record(username, notes):
     return {
         "name": username,
@@ -169,11 +200,13 @@ def resolve_subscription(meta, token):
 
 def validate_user_store(meta):
     VAULT.cipher()
-    for record in meta.values():
+    for username, record in meta.items():
         if "password" in record or "sub_token" in record or not USER_ID.fullmatch(record.get("id", "")):
             raise ValueError("Legacy user data found. Run the offline migrate-credentials command.")
         protocol_secret(record)
         protocol_uuid(record)
+        if "inbounds" in record:
+            validate_inbound_selection(record["inbounds"], username)
         if "subscription_ciphertext" in record:
             digest = hashlib.sha256(subscription_token(record).encode("ascii")).hexdigest()
             if not hmac.compare_digest(record.get("subscription_digest", ""), digest):
@@ -295,6 +328,8 @@ def tls_files():
 # ---------------------------------------------------------
 
 class MitaCLI:
+    SERVICE_NAME = os.environ.get("SMARTIWAY_MITA_UNIT", "mita")
+
     @staticmethod
     def run_cmd(cmd_list: list[str], timeout: int = 10) -> str:
         res = subprocess.run(cmd_list, capture_output=True, text=True, timeout=timeout)
@@ -378,7 +413,7 @@ class MitaCLI:
 
     @classmethod
     def restart_server(cls):
-        cls.run_cmd(["systemctl", "restart", "mita"], timeout=10)
+        cls.run_cmd(["systemctl", "restart", cls.SERVICE_NAME], timeout=10)
 
     @classmethod
     def apply_user(cls, username: str, password: str):
@@ -470,12 +505,13 @@ class SshuttleManager:
 # ---------------------------------------------------------
 
 class SmtpTunnelManager:
-    CONFIG_PATH = "/etc/smtp-tunnel/config.yaml"
-    USERS_PATH = "/etc/smtp-tunnel/users.yaml"
+    CONFIG_PATH = os.environ.get("SMARTIWAY_SMTP_CONFIG", "/etc/smtp-tunnel/config.yaml")
+    USERS_PATH = os.environ.get("SMARTIWAY_SMTP_USERS", "/etc/smtp-tunnel/users.yaml")
+    SERVICE_NAME = os.environ.get("SMARTIWAY_SMTP_UNIT", "smtp-tunnel")
 
     @classmethod
     def get_status(cls):
-        return status_label(unit_running('smtp-tunnel'))
+        return status_label(unit_running(cls.SERVICE_NAME))
 
 
     @classmethod
@@ -496,7 +532,7 @@ class SmtpTunnelManager:
     def save_users(cls, users_dict: dict):
         data = {"users": users_dict}
         atomic_write(cls.USERS_PATH, yaml.safe_dump(data, sort_keys=False).encode("utf-8"), preserve_owner=True)
-        subprocess.run(["systemctl", "restart", "smtp-tunnel"], check=True, capture_output=True, timeout=5)
+        subprocess.run(["systemctl", "restart", cls.SERVICE_NAME], check=True, capture_output=True, timeout=5)
 
     @classmethod
     def apply_user(cls, username: str, secret: str):
@@ -568,8 +604,8 @@ Quick Start:
 # ---------------------------------------------------------
 
 class SingBoxManager:
-    CONFIG_PATH = "/etc/sing-box/config.json"
-    SERVICE_NAME = "sing-box"
+    CONFIG_PATH = os.environ.get("SMARTIWAY_SING_BOX_CONFIG", "/etc/sing-box/config.json")
+    SERVICE_NAME = os.environ.get("SMARTIWAY_SING_BOX_UNIT", "sing-box")
 
     @classmethod
     def get_status(cls):
@@ -590,27 +626,17 @@ class SingBoxManager:
                 continue
             pwd = protocol_secret(record)
             user_uuid = protocol_uuid(record)
-            vless_users.append({
-                "name": uname,
-                "uuid": user_uuid
-            })
-            trojan_users.append({
-                "name": uname,
-                "password": pwd
-            })
-            vmess_users.append({
-                "name": uname,
-                "uuid": user_uuid,
-                "alterId": 0
-            })
-            ss_users.append({
-                "name": uname,
-                "password": pwd
-            })
-            http_users.append({
-                "username": uname,
-                "password": pwd
-            })
+            selected = assigned_inbounds(record)
+            if "vless" in selected:
+                vless_users.append({"name": uname, "uuid": user_uuid})
+            if "vmess" in selected:
+                vmess_users.append({"name": uname, "uuid": user_uuid, "alterId": 0})
+            if "trojan" in selected:
+                trojan_users.append({"name": uname, "password": pwd})
+            if "shadowsocks" in selected:
+                ss_users.append({"name": uname, "password": pwd})
+            if "https-proxy" in selected:
+                http_users.append({"username": uname, "password": pwd})
 
         inbounds_list = [
             {
@@ -649,7 +675,7 @@ class SingBoxManager:
             {
                 "type": "shadowsocks",
                 "tag": "ss-in",
-                "listen": "::",
+                "listen": CONFIG.get("proxy_listen", "::"),
                 "listen_port": 8388,
                 "method": "aes-128-gcm",
                 "users": ss_users
@@ -660,7 +686,7 @@ class SingBoxManager:
             inbounds_list.append({
                 "type": "http",
                 "tag": "https-proxy-in",
-                "listen": "::",
+                "listen": CONFIG.get("proxy_listen", "::"),
                 "listen_port": 8448,
                 "users": http_users,
                 "tls": {
@@ -693,7 +719,7 @@ class SingBoxManager:
                 ],
                 "strategy": "prefer_ipv4"
             },
-            "inbounds": inbounds_list if vless_users else [],
+            "inbounds": [entry for entry in inbounds_list if entry["users"]],
             "outbounds": [
                 {
                     "type": "direct",
@@ -732,7 +758,7 @@ class SingBoxManager:
 # ---------------------------------------------------------
 
 class WhatsAppProxyManager:
-    SERVICE_NAME = "whatsapp-proxy"
+    SERVICE_NAME = os.environ.get("SMARTIWAY_WHATSAPP_UNIT", "whatsapp-proxy")
 
     @classmethod
     def get_status(cls):
@@ -781,7 +807,7 @@ class NginxManager:
             "ssl_info": ssl_info,
             "config_path": cls.CONFIG_PATH,
             "config_content": cfg_text,
-            "can_edit": os.path.isfile(cls.CONFIG_PATH) and os.access(cls.CONFIG_PATH, os.W_OK),
+            "can_edit": cls.can_edit(),
             "error_logs": err_logs,
             "panel_path": get_panel_path()
         }
@@ -794,7 +820,14 @@ class NginxManager:
         return run_diagnostic(*command, timeout=5)
 
     @classmethod
+    def can_edit(cls):
+        return (os.environ.get("SMARTIWAY_NGINX_READONLY") != "1"
+                and os.path.isfile(cls.CONFIG_PATH) and os.access(cls.CONFIG_PATH, os.W_OK))
+
+    @classmethod
     def save_config(cls, new_content: str) -> tuple[bool, str]:
+        if not cls.can_edit():
+            return False, "The Nginx configuration is managed by the installer or is read-only."
         if not isinstance(new_content, str) or not new_content.strip():
             return False, "Enter a valid Nginx configuration."
         try:
@@ -822,19 +855,31 @@ class UnifiedUserManager:
         record = meta[username]
         deleting = record.get("deletion_pending", False)
         password = None if deleting else protocol_secret(record)
-        errors = []
-        services = [
-            ("Mieru", MitaCLI.delete_user if deleting else MitaCLI.apply_user,
-             (username,) if deleting else (username, password)),
-        ]
-        if CONFIG["manage_ssh"] and SSH_ACCOUNT.fullmatch(username):
-            services.append(("SSH", SshuttleManager.delete_user if deleting else SshuttleManager.apply_user,
-                             (username, record["id"]) if deleting else (username, password, record["id"])))
-        if os.path.exists(SmtpTunnelManager.CONFIG_PATH):
-            services.append(("SMTP Tunnel", SmtpTunnelManager.delete_user if deleting else SmtpTunnelManager.apply_user,
+        explicit = "inbounds" in record
+        selected = assigned_inbounds(record)
+        errors, services = [], []
+        if "mieru" in selected:
+            services.append(("Mieru", MitaCLI.delete_user if deleting else MitaCLI.apply_user,
                              (username,) if deleting else (username, password)))
-        if shutil.which("sing-box"):
-            services.append(("sing-box", SingBoxManager.sync_all_users, ()))
+        if "ssh" in selected and SSH_ACCOUNT.fullmatch(username):
+            if CONFIG["manage_ssh"]:
+                services.append(("SSH", SshuttleManager.delete_user if deleting else SshuttleManager.apply_user,
+                                 (username, record["id"]) if deleting else (username, password, record["id"])))
+            elif explicit and not deleting:
+                errors.append("SSH")
+        if "smtp" in selected:
+            if os.path.isfile(SmtpTunnelManager.CONFIG_PATH):
+                services.append(("SMTP Tunnel", SmtpTunnelManager.delete_user if deleting else SmtpTunnelManager.apply_user,
+                                 (username,) if deleting else (username, password)))
+            elif explicit and not deleting:
+                errors.append("SMTP Tunnel")
+        if SING_BOX_INBOUNDS.intersection(selected):
+            if shutil.which("sing-box"):
+                services.append(("sing-box", SingBoxManager.sync_all_users, ()))
+                if explicit and not deleting and "https-proxy" in selected and not tls_files():
+                    errors.append("HTTPS CONNECT certificate")
+            elif explicit and not deleting:
+                errors.append("sing-box")
         for service, operation, args in services:
             try:
                 operation(*args)
@@ -979,7 +1024,8 @@ def smtp_client_config(username, password, server_host):
 
 def generate_client_configs(username: str, record: dict, mita_cfg: dict, server_host: str) -> dict:
     password = protocol_secret(record)
-    port_bindings = mita_cfg.get("portBindings", [])
+    selected = assigned_inbounds(record)
+    port_bindings = mita_cfg.get("portBindings", []) if "mieru" in selected else []
     user_uuid = protocol_uuid(record)
     yaml_password = json.dumps(password, ensure_ascii=False)
     yaml_username = json.dumps(username, ensure_ascii=False)
@@ -1059,6 +1105,11 @@ def generate_client_configs(username: str, record: dict, mita_cfg: dict, server_
     password: {yaml_password}
     udp: true """)
 
+    optional_clash = {p_vless: "vless", p_trojan: "trojan", p_ss: "shadowsocks"}
+    filtered = [(name, proxy) for name, proxy in zip(proxy_names, clash_proxies)
+                if optional_clash.get(name, "mieru") in selected]
+    proxy_names = [name for name, _ in filtered]
+    clash_proxies = [proxy for _, proxy in filtered]
     group_proxies = "\n".join(f"      - \"{p}\"" for p in proxy_names)
     clash_yaml = f"""# ========================================================
 # SmartiWay subscription profile
@@ -1144,8 +1195,9 @@ rules:
         "loggingLevel": "INFO"
     }
 
-    sshuttle_cmd_22 = f"sshuttle -r {shlex.quote(username + '@' + server_host + ':22')} 0.0.0.0/0 -v --dns"
-    sshuttle_cmd_2222 = f"sshuttle -r {shlex.quote(username + '@' + server_host + ':2222')} 0.0.0.0/0 -v --dns"
+    ssh_ports = CONFIG.get("ssh_ports", [22, 2222])
+    ssh_commands = {port: f"sshuttle -r {shlex.quote(username + '@' + url_host(server_host) + ':' + str(port))} "
+                          "0.0.0.0/0 -v --dns" for port in ssh_ports}
 
     smtp_client_yaml = smtp_client_config(username, password, server_host)
     smtp_run_cmd = "python3 client.py -c config.yaml"
@@ -1154,7 +1206,8 @@ rules:
     sub_url = public_origin() + sub_path if sub_path else ""
 
     http_injector_info = {
-        "host": server_host, "port_ssh": 22, "port_ssl": 2222,
+        "host": server_host, "port_ssh": ssh_ports[0],
+        "port_ssl": ssh_ports[1] if len(ssh_ports) > 1 else None,
         "username": username, "password": password, "sni": server_host,
         "payload": (
             f"CONNECT [host_port] HTTP/1.1[crlf]Host: {server_host}[crlf]"
@@ -1180,12 +1233,15 @@ rules:
     wa_link_tls = f"https://wa.me/proxy?host={server_host}&chatPort=8443&mediaPort=8199&chatTLS=true"
     wa_link_tcp = f"https://wa.me/proxy?host={server_host}&chatPort=5222&mediaPort=8199&chatTLS=false"
 
-    return {
+    configs = {
         "username": username,
         "password": password,
         "uuid": user_uuid,
         "server_host": server_host,
-        "singbox_json": json.dumps({"outbounds": singbox_outbounds}, indent=4),
+        "inbounds": list(selected),
+        "singbox_json": json.dumps({"outbounds": [
+            entry for entry in singbox_outbounds if entry["tag"] in selected
+        ]}, indent=4) if SING_BOX_INBOUNDS.intersection(selected) else "",
         # WhatsApp Proxy
         "whatsapp_proxy": {
             "host": server_host,
@@ -1207,10 +1263,10 @@ rules:
         "client_json": json.dumps(client_json, indent=4),
         # sshuttle
         "sshuttle": {
-            "cmd_22": sshuttle_cmd_22,
-            "cmd_2222": sshuttle_cmd_2222,
+            "cmd_22": ssh_commands.get(22, ""),
+            "cmd_2222": ssh_commands.get(2222, ""),
             "server_host": server_host,
-            "ports": [22, 2222]
+            "ports": ssh_ports
         },
         # SMTP Tunnel
         "smtp_tunnel": {
@@ -1221,12 +1277,28 @@ rules:
             "download_url": sub_path + "/package" if sub_path else ""
         }
     }
+    if not proxy_names:
+        configs["clash_yaml"] = ""
+    if "mieru" not in selected:
+        configs["client_json"] = ""
+    if "ssh" not in selected:
+        configs.pop("sshuttle")
+        configs.pop("http_injector")
+    if "smtp" not in selected:
+        configs.pop("smtp_tunnel")
+    return configs
 
 
 # ---------------------------------------------------------
 def render_subscription_page(configs: dict, download_path: str) -> str:
     url = html.escape(configs["subscription"]["url"], quote=True)
-    package = html.escape(download_path, quote=True)
+    formats = (("clash_yaml", "clash", "Mihomo"), ("singbox_json", "sing-box", "sing-box"),
+               ("client_json", "mieru", "Mieru"))
+    links = [f'<li><a href="?format={fmt}" download>Download {name} configuration</a></li>'
+             for field, fmt, name in formats if configs[field]]
+    if "smtp_tunnel" in configs:
+        links.append(f'<li><a href="{html.escape(download_path, quote=True)}">Download SMTP Tunnel package</a></li>')
+    downloads = "\n".join(links)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1242,11 +1314,8 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
     <input class="w-full rounded-lg bg-slate-800 p-3 text-sm" aria-label="Subscription URL"
            type="text" readonly value="{url}">
     <ul class="space-y-3 text-blue-400">
-      <li><a href="?format=clash" download>Download Mihomo configuration</a></li>
-      <li><a href="?format=sing-box" download>Download sing-box outbounds</a></li>
-      <li><a href="?format=mieru" download>Download Mieru configuration</a></li>
-      <li><a href="?format=json" download>Download all connection settings</a></li>
-      <li><a href="{package}">Download SMTP Tunnel package</a></li>
+      {downloads}
+      <li><a href="?format=json" download>Download all assigned connection settings</a></li>
     </ul>
   </main>
 </body>
@@ -1490,7 +1559,23 @@ def build_3xui_inbounds_list(server_host: str) -> list:
         "clientStats": [{**cs, "inboundId": 5} for cs in client_stats_common]
     }
 
-    return [inbound_vless, inbound_trojan, inbound_vmess, inbound_ss, inbound_mieru]
+    inbounds = zip(("vless", "trojan", "vmess", "shadowsocks", "mieru"),
+                   (inbound_vless, inbound_trojan, inbound_vmess, inbound_ss, inbound_mieru))
+    result = []
+    for key, inbound in inbounds:
+        names = {name for name in all_unames if key in assigned_inbounds(meta[name])}
+        rows = [entry for entry in inbound["clientStats"] if entry["email"] in names]
+        inbound["clientStats"] = rows
+        inbound["up"] = sum(entry["up"] for entry in rows)
+        inbound["down"] = sum(entry["down"] for entry in rows)
+        settings = json.loads(inbound["settings"])
+        if "clients" in settings:
+            settings["clients"] = [entry for entry in settings["clients"] if entry["email"] in names]
+        if "users" in settings:
+            settings["users"] = sorted(names)
+        inbound["settings"] = json.dumps(settings)
+        result.append(inbound)
+    return result
 
 def build_3xui_openapi_spec(server_host: str) -> dict:
     return {
@@ -1546,7 +1631,7 @@ def build_3xui_openapi_spec(server_host: str) -> dict:
             },
             "/panel/api/inbounds/addClient": {
                 "post": {
-                    "summary": "Add client across all services (supports email, password, comment/notes, tgId, subId)",
+                    "summary": "Add a client with an optional inbounds array of SmartiWay inbound IDs",
                     "requestBody": {
                         "content": {
                             "application/json": {
@@ -1892,6 +1977,9 @@ class APIHandler(BaseHTTPRequestHandler):
                 "upload_bytes": traffic.get("UploadBytes"),
             })
 
+        elif path == "/api/inbounds":
+            return self.send_json({"inbounds": inbound_options()})
+
         elif path == "/api/users":
             stats = MitaCLI.get_users_stats()
             meta = load_users_meta()
@@ -1903,6 +1991,7 @@ class APIHandler(BaseHTTPRequestHandler):
                 users_list.append({
                     "name": uname,
                     "id": u_meta["id"],
+                    "inbounds": list(assigned_inbounds(u_meta)),
                     "sync_pending": u_meta.get("sync_pending", False),
                     "sync_errors": u_meta.get("sync_errors", []),
                     "notes": u_meta.get("notes", ""),
@@ -1932,7 +2021,8 @@ class APIHandler(BaseHTTPRequestHandler):
             if match[2] == "package":
                 return self.send_client_package(uname, record)
             configs = generate_client_configs(uname, record, MitaCLI.get_config(), get_server_ip())
-            configs["smtp_tunnel"]["download_url"] = f"/api/users/{record['id']}/package"
+            if "smtp_tunnel" in configs:
+                configs["smtp_tunnel"]["download_url"] = f"/api/users/{record['id']}/package"
             return self.send_json({"success": True, "config": configs})
 
         elif path == "/api/logs":
@@ -2046,6 +2136,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self.wfile.write(content)
 
     def send_client_package(self, username, record):
+        if "smtp" not in assigned_inbounds(record):
+            return self.send_error_json("SMTP Tunnel is not assigned", 404)
         payload = SmtpTunnelManager.build_client_zip(username, protocol_secret(record), get_server_ip())
         return self.send_payload(payload, "application/zip", "smartiway-smtp-tunnel.zip")
 
@@ -2071,11 +2163,17 @@ class APIHandler(BaseHTTPRequestHandler):
         if fmt in ("raw", "base64"):
             return self.send_error_json("Use a supported structured configuration format", 410)
         if fmt in ("clash", "yaml"):
+            if not configs["clash_yaml"]:
+                return self.send_error_json("No assigned inbound supports this format", 404)
             return self.send_payload(configs["clash_yaml"], "application/yaml", "smartiway.yaml",
                                      {"Profile-Update-Interval": "24"})
         if fmt == "sing-box":
+            if not configs["singbox_json"]:
+                return self.send_error_json("No assigned inbound supports this format", 404)
             return self.send_payload(configs["singbox_json"], "application/json", "smartiway-sing-box.json")
         if fmt == "mieru":
+            if not configs["client_json"]:
+                return self.send_error_json("No assigned inbound supports this format", 404)
             return self.send_payload(configs["client_json"], "application/json", "smartiway-mieru.json")
         if fmt == "json":
             return self.send_json({"configs": configs})
@@ -2214,6 +2312,11 @@ class APIHandler(BaseHTTPRequestHandler):
             if username in meta or any(user.get("name") == username for user in MitaCLI.get_config().get("users", [])):
                 return self.send_error_json("User already exists", 409)
             record = make_user_record(username, notes.strip())
+            if "inbounds" in data:
+                try:
+                    record["inbounds"] = validate_inbound_selection(data["inbounds"], username)
+                except ValueError as error:
+                    return self.send_error_json(str(error))
             store_protocol_secret(record, password)
             rotate_subscription(record)
             meta[username] = record
@@ -2257,8 +2360,8 @@ class APIHandler(BaseHTTPRequestHandler):
         elif path in ("/api/server/reload", "/api/server/restart"):
             restarting = path.endswith("/restart")
             operations = {
-                "Mieru": (unit_running("mita"), MitaCLI.restart_server if restarting else MitaCLI.reload_server),
-                "sing-box": (unit_running("sing-box"), SingBoxManager.sync_all_users),
+                "Mieru": (unit_running(MitaCLI.SERVICE_NAME), MitaCLI.restart_server if restarting else MitaCLI.reload_server),
+                "sing-box": (unit_running(SingBoxManager.SERVICE_NAME), SingBoxManager.sync_all_users),
             }
             completed, failed = [], []
             for name, (active, operation) in operations.items():
@@ -2268,7 +2371,7 @@ class APIHandler(BaseHTTPRequestHandler):
                         completed.append(name)
                     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                         failed.append(name)
-            units = [("SMTP Tunnel", "smtp-tunnel"), ("WhatsApp relay", "whatsapp-proxy")]
+            units = [("SMTP Tunnel", SmtpTunnelManager.SERVICE_NAME), ("WhatsApp relay", WhatsAppProxyManager.SERVICE_NAME)]
             if restarting:
                 units.append(("SSH", SshuttleManager.SERVICE_NAME))
             for name, unit in units:
@@ -2296,6 +2399,11 @@ class APIHandler(BaseHTTPRequestHandler):
                 if username in existing or username in additions:
                     return self.send_3xui_json(None, "Client already exists", False, 409)
                 record = make_user_record(username, "")
+                if "inbounds" in client or "inbounds" in data:
+                    try:
+                        record["inbounds"] = validate_inbound_selection(client.get("inbounds", data.get("inbounds")), username)
+                    except ValueError as error:
+                        return self.send_3xui_json(None, str(error), False, 400)
                 self.update_client_metadata(record, client)
                 store_protocol_secret(record, password)
                 rotate_subscription(record)
@@ -2504,13 +2612,23 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="SmartiWay panel and offline credential management")
     parser.add_argument("command", nargs="?", default="serve",
                         choices=["serve", "init-admin", "reset-admin", "migrate-credentials"])
+    parser.add_argument("--password-file", type=argparse.FileType("r"),
+                        help="Read the new administrator password from a private file")
     options = parser.parse_args()
     if options.command in ("init-admin", "reset-admin"):
         initialized = bool(CONFIG.get("admin_password_hash"))
         if initialized != (options.command == "reset-admin"):
             parser.error("Use init-admin for a new instance and reset-admin for an existing instance.")
-        password = getpass.getpass("New administrator password: ")
-        if not valid_protocol_secret(password) or password != getpass.getpass("Confirm password: "):
+        if options.password_file:
+            if os.fstat(options.password_file.fileno()).st_mode & 0o077:
+                parser.error("Password file must be private (mode 0600).")
+            with options.password_file as stream:
+                password = stream.read(260).rstrip("\r\n")
+            confirmed = password
+        else:
+            password = getpass.getpass("New administrator password: ")
+            confirmed = getpass.getpass("Confirm password: ")
+        if not valid_protocol_secret(password) or password != confirmed:
             parser.error("Use 10–256 characters without control characters and confirm the password.")
         if not initialized:
             if load_users_meta():

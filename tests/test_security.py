@@ -210,6 +210,46 @@ class SecurityTests(unittest.TestCase):
             app.SingBoxManager.sync_all_users()
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["inbounds"], [])
 
+    def test_selected_inbounds_control_provisioning_and_subscription_exports(self):
+        headers = self.sign_in()
+        body = {"name": "sample_user", "password": self.user_password}
+        for invalid in ([], ["mieru", "mieru"], ["whatsapp"], ["mieru", {}]):
+            status, _, _ = self.request("POST", "/api/users", dict(body, inbounds=invalid), **headers)
+            self.assertEqual(status, 400)
+        self.assertEqual(app.load_users_meta(), {})
+        with patch("app.shutil.which", return_value="/usr/bin/sing-box"), patch.object(
+            app.SingBoxManager, "sync_all_users",
+        ) as sync_singbox:
+            status, _, data = self.request(
+                "POST", "/api/users", dict(body, inbounds=["shadowsocks", "vmess"]), **headers,
+            )
+            self.assertEqual(status, 201, data)
+            sync_singbox.assert_called_once_with()
+            self.service.assert_not_called()
+
+        record = app.load_users_meta()["sample_user"]
+        self.assertEqual(record["inbounds"], ["vmess", "shadowsocks"])
+        _, _, data = self.request("GET", f"/api/users/{record['id']}/config", **headers)
+        cfg = json.loads(data)["config"]
+        self.assertEqual({item["tag"] for item in json.loads(cfg["singbox_json"])["outbounds"]},
+                         {"vmess", "shadowsocks"})
+        self.assertEqual([item["type"] for item in yaml.safe_load(cfg["clash_yaml"])["proxies"]], ["ss"])
+        self.assertFalse(cfg["client_json"])
+        self.assertNotIn("sshuttle", cfg)
+        self.assertNotIn("smtp_tunnel", cfg)
+        path = urllib.parse.urlsplit(cfg["subscription"]["url"]).path
+        self.assertEqual(self.request("GET", path + "/package")[0], 404)
+        self.assertEqual(self.request("GET", path + "?format=mieru")[0], 404)
+        inbounds = app.build_3xui_inbounds_list("localhost")
+        self.assertEqual([inbound["protocol"] for inbound in inbounds if inbound["clientStats"]],
+                         ["vmess", "shadowsocks"])
+
+        config_path = self.store.with_name("sing-box.json")
+        with patch.object(app.SingBoxManager, "CONFIG_PATH", config_path), patch("app.subprocess.run"):
+            app.SingBoxManager.sync_all_users()
+        configured = json.loads(config_path.read_text(encoding="utf-8"))["inbounds"]
+        self.assertEqual([inbound["type"] for inbound in configured], ["vmess", "shadowsocks"])
+
     def test_server_identity_uses_configured_origin_and_rejects_untrusted_host(self):
         app.CONFIG.update(public_origin="https://panel.example.test:8443", server_host_override="")
         self.assertEqual(app.get_server_ip(), "panel.example.test")

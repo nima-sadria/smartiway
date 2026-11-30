@@ -481,9 +481,7 @@ def main():
     users = load_users(users_file)
 
     if not users:
-        logger.error(f"No users configured! Please create {users_file}")
-        logger.error("Use smtp-tunnel-adduser to add users")
-        return 1
+        logger.info("No tunnel users are configured. Connections will require a provisioned account.")
 
     if not os.path.exists(config.cert_file):
         logger.error(f"Certificate not found: {config.cert_file}")

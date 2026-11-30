@@ -25,12 +25,32 @@ A responsive, zero-leak web management panel and **3X-UI API compatible** contro
 Use the panel's integration token in the `Authorization: Bearer <API_TOKEN>` header. It grants access only to 3X-UI inbound management. Client IDs in API paths are opaque IDs returned by the inbound list.
 
 * `GET /panel/api/inbounds/list` — List all active inbounds with client stats and `notes` / `comment` metadata.
-* `POST /panel/api/inbounds/addClient` — Provision a client across all protocols with `email` (username), `password`/`id`, and `notes`/`comment`.
+* `POST /panel/api/inbounds/addClient` — Create a client with `email` (username), `password`/`id`, `notes`/`comment`, and an optional `inbounds` array per client or request.
 * `POST /panel/api/inbounds/updateClient/<clientId>` — Update the `password`, `notes`, or `comment` fields for an existing client.
 * `POST /panel/api/inbounds/<id>/delClient/<clientId>` — Delete a client from all protocols.
 * `GET /panel/api/openapi.json` — Full OpenAPI 3.0 specification.
 
-## Local setup and credential migration
+## One-command installation
+
+On Ubuntu 24.04 amd64 with systemd, point a DNS hostname at the server and run this from a terminal. Replace the hostname and email before running it.
+
+```sh
+git clone https://github.com/nima-sadria/smartiway.git && sudo bash smartiway/install.sh --domain proxy.example.com --email admin@example.com
+```
+
+The installer asks for an administrator password and starts the panel, Mita, sing-box, SMTP Tunnel and the Nginx TLS front end. It uses Let's Encrypt with port 80 available for certificate issuance and renewal. For an existing certificate, pass `--certificate /path/fullchain.pem --key /path/privkey.pem` in place of `--email`. The default public ports are 443, 587 and 8448 over TCP, and 8388 and 9000 over TCP/UDP. Optional flags `--with-ssh` and `--with-whatsapp` enable the SSH tunnel on port 2222 and the shared WhatsApp relay. Enable SSH only for users you trust with an operating-system account.
+
+For a loopback-only WSL installation with systemd, replace the domain and email flags with `--local` and open `http://localhost:18088/`. This mode creates a local TLS certificate at `/opt/smartiway-stack/state/tls/cert.pem`. Trust that certificate explicitly in test clients. The integrated instance is managed by `smartiway-stack.target`. A first unattended installation can pass a mode-0600 password file with `--admin-password-file`.
+
+To update, run `git -C smartiway pull --ff-only && sudo bash smartiway/install.sh` with the same hostname or local mode, panel port, TLS mode, and optional services. Installed users, credentials and configuration are retained under `/opt/smartiway-stack`.
+
+### Per-user inbounds
+
+Choose one or more available inbounds in **Add User**. The panel applies the selection to authentication in each service and publishes connection settings only for selected private inbounds. The API accepts `inbounds` with IDs `vless`, `trojan`, `vmess`, `shadowsocks`, `mieru`, `https-proxy`, `ssh` and `smtp`. Existing records and older API clients that omit the field keep the previous assignment behavior. The WhatsApp relay uses its own shared endpoint.
+
+The selected proxies use the server's outbound connection. Internet reachability depends on the deployment network and the destinations reachable from that server.
+
+## Manual panel setup and credential migration
 
 ```sh
 python3 -m venv .venv

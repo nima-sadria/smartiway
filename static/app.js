@@ -249,6 +249,7 @@ function openModal(modalId) {
 
 function closeModal(modalId) {
   if (modalId === 'modal-config') clearConfigModal();
+  if (modalId === 'modal-add-user') ++inboundRequest;
   const el = document.getElementById(modalId);
   if (!el?.classList.contains('active')) return;
   el.classList.remove('active');
@@ -568,11 +569,38 @@ async function handleUserActionClick(e) {
 // ==========================================
 // Top Toolbar Global Functions
 // ==========================================
-function openAddUserModal() {
+let inboundRequest = 0;
+
+async function openAddUserModal() {
   document.getElementById('form-add-user')?.reset();
   const pwdEl = document.getElementById('add-password');
   if (pwdEl) pwdEl.value = generatePassword(12);
+  const request = ++inboundRequest;
+  const options = document.getElementById('inbound-options');
+  const submit = document.getElementById('btn-submit-add-user');
+  options.replaceChildren();
+  submit.disabled = true;
+  statusText('inbound-state', 'Loading inbounds...');
   openModal('modal-add-user');
+  try {
+    const result = await apiCall('/api/inbounds');
+    if (request !== inboundRequest) return;
+    for (const inbound of result.inbounds) {
+      const label = document.createElement('label');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.name = 'inbounds';
+      checkbox.value = inbound.id;
+      checkbox.disabled = !inbound.available;
+      label.append(checkbox, inbound.label + (inbound.available ? '' : ' (unavailable)'));
+      options.append(label);
+    }
+    const ready = result.inbounds.some(inbound => inbound.available);
+    statusText('inbound-state', ready ? 'Choose at least one inbound.' : 'No managed inbounds are available.');
+    submit.disabled = !ready;
+  } catch (error) {
+    if (request === inboundRequest) statusText('inbound-state', 'Could not load inbounds. Reopen this dialog to retry.');
+  }
 }
 
 function promptReloadServices() {
@@ -757,6 +785,15 @@ async function openConfigModal(username, initialTab = 'sub') {
     const res = await apiCall(userEndpoint(username, '/config'));
     if (request !== configRequest) return;
     currentConfig = res.config;
+    const formats = {
+      multi: currentConfig.singbox_json, simple: currentConfig.client_json, json: currentConfig.client_json,
+      clash: currentConfig.clash_yaml, smtp: currentConfig.smtp_tunnel,
+      tunnel: currentConfig.http_injector, sshuttle: currentConfig.sshuttle,
+    };
+    for (const [tab, available] of Object.entries(formats)) {
+      document.getElementById('tab-btn-' + tab).hidden = !available;
+    }
+    switchTab(initialTab in formats && !formats[initialTab] ? 'sub' : initialTab);
 
     // 0. Universal Subscription
     if (currentConfig.subscription) {
@@ -1075,6 +1112,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const submitBtn = document.getElementById('btn-submit-add-user');
 
+    const inbounds = [...e.currentTarget.querySelectorAll('input[name="inbounds"]:checked')]
+      .map(input => input.value);
+    if (!inbounds.length) {
+      statusText('inbound-state', 'Select at least one inbound.');
+      e.currentTarget.querySelector('input[name="inbounds"]:enabled')?.focus();
+      return;
+    }
+
     // Enforce password strength: >= 10 characters
     if (!password || password.length < 10) {
       showToast('Password must be at least 10 characters long', 'error');
@@ -1085,7 +1130,7 @@ document.addEventListener('DOMContentLoaded', () => {
     submitBtn.innerHTML = '<span class="animate-spin">⏳</span> Saving...';
 
     try {
-      const res = await apiCall('/api/users', 'POST', { name, password, notes });
+      const res = await apiCall('/api/users', 'POST', { name, password, notes, inbounds });
       showToast(res.message, 'success');
       closeModal('modal-add-user');
       await refreshDashboard();
