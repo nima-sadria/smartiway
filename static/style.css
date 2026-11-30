@@ -564,12 +564,7 @@ button:disabled { cursor: not-allowed; opacity: .6; }
   min-width: 0;
   max-width: 13rem;
   aspect-ratio: 2.6;
-  border-radius: .5rem;
-  background: #040c1d url("/brand/wordmark-dark.png") center / 100% auto no-repeat;
-}
-html.light .login-logo {
-  background-color: #4b5563;
-  background-image: url("/brand/wordmark-light.png");
+  object-fit: contain;
 }
 .login-heading [data-theme-toggle] { flex: none; }
 .login-title { font-size: 1.5rem; font-weight: 650; margin-bottom: 1.2rem; }
