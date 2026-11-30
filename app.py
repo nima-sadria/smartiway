@@ -2200,22 +2200,25 @@ class APIHandler(BaseHTTPRequestHandler):
         if package:
             return self.send_client_package(username, record)
         configs = generate_client_configs(username, record, MitaCLI.get_config(), get_server_ip())
-        formats = urllib.parse.parse_qs(url.query)
+        formats = urllib.parse.parse_qs(url.query, keep_blank_values=True)
         fmt = formats.get("format", [""])[0]
         if set(formats) - {"format"} or len(formats.get("format", [])) > 1:
             return self.send_error_json("Invalid subscription query", 400)
         if not fmt:
+            client = self.headers.get("X-Client", "").strip().lower()
             agent = self.headers.get("User-Agent", "").lower()
-            if any(name in agent for name in ("mihomo", "clash", "stash")):
-                fmt = "clash"
-            elif "sing-box" in agent:
-                fmt = "sing-box"
-            elif any(name in agent for name in ("shadowrocket", "incy", "happ", "streisand")):
-                fmt = "base64"
-            elif "text/html" in self.headers.get("Accept", "").lower():
-                fmt = "web"
-            else:
-                fmt = "base64"
+            client_formats = {
+                "shadowrocket": "base64", "incy": "base64", "happ": "base64", "streisand": "base64",
+                "mihomo": "clash", "clash": "clash", "stash": "clash", "sing-box": "sing-box",
+            }
+            fmt = client_formats.get(client) or next(
+                (response_format for name, response_format in client_formats.items() if name in agent), "base64",
+            )
+        profile_headers = {
+            "Vary": "User-Agent, X-Client",
+            "Profile-Title": "SmartiWay",
+            "Profile-Update-Interval": "24",
+        }
         if fmt in ("raw", "base64"):
             links = subscription_share_links(configs["singbox_json"]) if configs["singbox_json"] else []
             if not links:
@@ -2223,16 +2226,16 @@ class APIHandler(BaseHTTPRequestHandler):
             payload = "\n".join(links) + "\n"
             if fmt == "base64":
                 payload = base64.b64encode(payload.encode())
-            return self.send_payload(payload, "text/plain; charset=utf-8")
+            return self.send_payload(payload, "text/plain; charset=utf-8", headers=profile_headers)
         if fmt in ("clash", "yaml"):
             if not configs["clash_yaml"]:
                 return self.send_error_json("No assigned inbound supports this format", 404)
-            return self.send_payload(configs["clash_yaml"], "application/yaml", "smartiway.yaml",
-                                     {"Profile-Update-Interval": "24"})
+            return self.send_payload(configs["clash_yaml"], "application/yaml", "smartiway.yaml", profile_headers)
         if fmt == "sing-box":
             if not configs["singbox_json"]:
                 return self.send_error_json("No assigned inbound supports this format", 404)
-            return self.send_payload(configs["singbox_json"], "application/json", "smartiway-sing-box.json")
+            return self.send_payload(configs["singbox_json"], "application/json", "smartiway-sing-box.json",
+                                     profile_headers)
         if fmt == "mieru":
             if not configs["client_json"]:
                 return self.send_error_json("No assigned inbound supports this format", 404)

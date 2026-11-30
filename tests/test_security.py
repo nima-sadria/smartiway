@@ -181,7 +181,7 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(response_headers["Cache-Control"], "no-store")
         self.assertEqual(yaml.safe_load(content)["proxies"][0]["password"], self.user_password)
-        status, browser_headers, _ = self.request("GET", sub_url.path, Accept="text/html")
+        status, browser_headers, _ = self.request("GET", sub_url.path + "?format=web", Accept="text/html")
         self.assertEqual(status, 200)
         self.assertIn("text/html", browser_headers["Content-Type"])
         status, mobile_headers, encoded = self.request(
@@ -190,10 +190,26 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/plain", mobile_headers["Content-Type"])
         self.assertEqual(mobile_headers["Cache-Control"], "no-store")
+        self.assertEqual(mobile_headers["Profile-Title"], "SmartiWay")
+        self.assertEqual(mobile_headers["Vary"], "User-Agent, X-Client")
         status, _, raw = self.request("GET", sub_url.path + "?format=raw")
         self.assertEqual(status, 200)
         self.assertEqual(base64.b64decode(encoded, validate=True), raw)
         self.assertEqual(self.request("GET", sub_url.path)[2], encoded)
+        for agent in ("CFNetwork Darwin", "INCY", "Happ", "Streisand"):
+            with self.subTest(agent=agent):
+                result = self.request("GET", sub_url.path, Accept="text/html", **{"User-Agent": agent})
+                self.assertEqual((result[0], result[2]), (200, encoded))
+        status, _, json_feed = self.request("GET", sub_url.path, **{"User-Agent": "sing-box"})
+        self.assertEqual(status, 200)
+        self.assertIn("outbounds", json.loads(json_feed))
+        self.assertEqual(
+            self.request("GET", sub_url.path, **{"User-Agent": "sing-box", "X-Client": "INCY"})[2], encoded,
+        )
+        status, _, yaml_feed = self.request("GET", sub_url.path + "?format=clash", **{"X-Client": "INCY"})
+        self.assertEqual(status, 200)
+        self.assertIn("proxies", yaml.safe_load(yaml_feed))
+        self.assertEqual(self.request("GET", sub_url.path + "?format=base64&format=")[0], 400)
         links = dict(line.split("://", 1) for line in raw.decode().splitlines())
         self.assertEqual(set(links), {"vless", "vmess", "trojan", "ss"})
         vless = urllib.parse.urlsplit("vless://" + links["vless"])

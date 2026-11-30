@@ -804,7 +804,7 @@ async function openConfigModal(username, initialTab = 'sub') {
       const btnOpenSubWeb = document.getElementById('btn-open-sub-web');
       if (btnOpenSubWeb) {
         btnOpenSubWeb.hidden = !currentConfig.subscription.url;
-        if (!btnOpenSubWeb.hidden) btnOpenSubWeb.href = currentConfig.subscription.url;
+        if (!btnOpenSubWeb.hidden) btnOpenSubWeb.href = currentConfig.subscription.url + '?format=web';
       }
       document.getElementById('btn-copy-sub-link').disabled = !currentConfig.subscription.url;
       document.getElementById('btn-revoke-subscription').disabled = !currentConfig.subscription.url;
