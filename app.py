@@ -802,7 +802,7 @@ class NginxManager:
         return {
             "nginx_status": "RUNNING" if nginx_active else "STOPPED",
             "nginx_version": (executable.stderr or executable.stdout).strip() if executable else None,
-            "nginx_ui_status": "RUNNING (127.0.0.1:8090 • Hidden Publicly)" if nginx_ui_active else "STOPPED",
+            "nginx_ui_status": status_label(nginx_ui_active),
             "certbot_version": (certbot.stdout or certbot.stderr).strip() if certbot else None,
             "ssl_info": ssl_info,
             "config_path": cls.CONFIG_PATH,
@@ -2054,7 +2054,7 @@ class APIHandler(BaseHTTPRequestHandler):
                 "panel_path": get_panel_path(),
                 "detected_ip": get_server_ip(),
                 "port": CONFIG.get("port", 8088),
-                "nginx_ui_port": "127.0.0.1:8090 (Hidden)",
+                "nginx_ui_port": None,
                 "http_port": 80,
                 "https_port": 443,
                 "api_token": CONFIG.get("api_token", "")

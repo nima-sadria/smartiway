@@ -80,7 +80,15 @@ bin="$root/bin"
 unit=smartiway-stack
 exec 9>/run/smartiway-stack.lock
 flock -n 9 || fail "Another installation is running."
+for directory in "$root" "$app" "$state"; do
+    [[ ! -L "$directory" ]] || fail "Expected a real directory at $directory."
+done
+[[ ! -L "$state/installer-owned" ]] || fail "The installer ownership marker must be a regular file."
+if [[ -d "$root" && ! -f "$state/installer-owned" && ! -f "$state/install-profile" ]]; then
+    fail "Could not identify $root as a SmartiWay installation."
+fi
 install -d "$root" "$app" "$state" "$bin" "$state/tls" "$state/mita" "$state/sing-box" "$state/smtp"
+printf '%s\n' smartiway-stack > "$state/installer-owned"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -165,7 +173,7 @@ else
 #!/bin/sh
 set -eu
 [ "\$RENEWED_LINEAGE" = "/etc/letsencrypt/live/$domain" ] || exit 0
-systemctl reload-or-restart $unit-nginx.service
+systemctl try-reload-or-restart $unit-nginx.service
 systemctl try-restart $unit-sing-box.service $unit-smtp.service
 EOF
         chmod 755 /etc/letsencrypt/renewal-hooks/deploy/smartiway-stack
@@ -182,7 +190,7 @@ EOF
     ln -sfn "$key" "$state/tls/key.pem"
 fi
 
-install -m 600 "$source_dir/app.py" "$source_dir/security_storage.py" \
+install -m 600 "$source_dir/app.py" "$source_dir/security_storage.py" "$source_dir/uninstall.py" \
     "$source_dir/whatsapp_proxy_server.py" "$source_dir/requirements.txt" "$app/"
 cp -a "$source_dir/static" "$source_dir/smtp-tunnel" "$app/"
 python3 -m venv "$root/venv"
@@ -377,6 +385,9 @@ done
 for service in "${services[@]}"; do
     systemctl is-active --quiet "$service" || fail "$service did not start. Check journalctl -u $service."
 done
+if (( with_ssh )); then
+    (cd "$app" && "$python" -c 'from uninstall import restore_ssh; restore_ssh()')
+fi
 if (( ! local_mode )); then
     curl -fsS --max-time 5 --resolve "$host:443:127.0.0.1" -o /dev/null "$origin/" ||
         fail "Nginx HTTPS validation failed. For private CAs, use a locally trusted chain."

@@ -16,7 +16,7 @@ A responsive, zero-leak web management panel and **3X-UI API compatible** contro
 * **Root Domain (`https://<YOUR_DOMAIN>/`):** Serves an Nginx Web Server & Gateway Login page so the Proxy Manager Dashboard is hidden from root scanners.
 * **Custom Secret Dashboard Path (`https://<YOUR_DOMAIN>/portal`):** Configurable via `panel_path` in **Settings**.
 * **Subscription Portal (`https://<YOUR_DOMAIN>/sub/<token>`)** provides a private, revocable URL for Mihomo subscriptions and structured configuration downloads.
-* **Internal Nginx & Certbot Manager:** Public Nginx UI port (`8090`) is bound strictly to `127.0.0.1` and managed from inside the authenticated Proxy Manager Dashboard.
+* **Nginx controls:** SmartiWay reports its Nginx service status in the authenticated dashboard. The separate Nginx UI project is available for Linux and macOS. Its default port is `9000`, which overlaps the Mieru port in this installer. SmartiWay's installer sets up Nginx on `443`.
 
 ---
 
@@ -43,6 +43,17 @@ The installer asks for an administrator password and starts the panel, Mita, sin
 For a loopback-only WSL installation with systemd, replace the domain and email flags with `--local` and open `http://localhost:18088/`. This mode creates a local TLS certificate at `/opt/smartiway-stack/state/tls/cert.pem`. Trust that certificate explicitly in test clients. The integrated instance is managed by `smartiway-stack.target`. A first unattended installation can pass a mode-0600 password file with `--admin-password-file`.
 
 To update, run `git -C smartiway pull --ff-only && sudo bash smartiway/install.sh` with the same hostname or local mode, panel port, TLS mode, and optional services. Installed users, credentials and configuration are retained under `/opt/smartiway-stack`.
+
+### Uninstall
+
+```sh
+sudo python3 smartiway/uninstall.py --dry-run
+sudo python3 smartiway/uninstall.py
+```
+
+By default, the command stops and removes the installer-managed services, executables, and its certificate renewal hook. It preserves configuration, data, and credentials under `/opt/smartiway-stack`. It suspends SSH accounts provisioned by that installation and restores their previous login state when you reinstall with the same options.
+
+Add `--purge` to permanently delete this installation's data and managed Linux accounts. The command retains Linux home directories, shared system packages and users, and certificates managed outside the SmartiWay directory. Use `--purge --dry-run` to preview that operation.
 
 ### Per-user inbounds
 
