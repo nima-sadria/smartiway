@@ -10,6 +10,7 @@ Usage:
   sudo bash install.sh --domain proxy.example.com --certificate /path/fullchain.pem --key /path/privkey.pem
   sudo bash install.sh --local [--panel-port 18088]
 Options: --with-ssh --with-whatsapp --admin-password-file /path/to/private-file
+Updates to an installed stack enable both SSH and WhatsApp.
 Ubuntu 22.04, 24.04 or 26.04, or Debian 12 or 13, with systemd (amd64 or arm64).
 Re-run the same command to update in place.
 HELP
@@ -127,7 +128,6 @@ trap 'rm -rf -- "$work"' EXIT
 if [[ ! -e "$app/config.json" && -z "$password_file" ]]; then
     ( : </dev/tty ) 2>/dev/null || fail "Use a terminal or provide --admin-password-file."
 fi
-profile="$host $panel_port $with_ssh $with_whatsapp"
 enable_ssh=0
 enable_whatsapp=0
 if [[ -f "$state/install-profile" ]]; then
@@ -135,11 +135,12 @@ if [[ -f "$state/install-profile" ]]; then
     [[ "$installed_host" == "$host" && "$installed_port" == "$panel_port" && -z "$extra" &&
        "$installed_ssh" =~ ^[01]$ && "$installed_whatsapp" =~ ^[01]$ ]] ||
         fail "Repeat the original hostname and panel port."
-    (( with_ssh >= installed_ssh && with_whatsapp >= installed_whatsapp )) ||
-        fail "Include the flags for all optional services already installed."
+    with_ssh=1
+    with_whatsapp=1
     enable_ssh=$((with_ssh - installed_ssh))
     enable_whatsapp=$((with_whatsapp - installed_whatsapp))
 fi
+profile="$host $panel_port $with_ssh $with_whatsapp"
 
 packages=(ca-certificates curl git python3-venv openssl "$nginx_pcre" "$nginx_ssl" zlib1g libcrypt1)
 if (( with_ssh )) && [[ ! -x /usr/sbin/sshd ]]; then packages+=(openssh-server); fi
@@ -438,7 +439,9 @@ EOF
     services+=("$unit-ssh.service")
 fi
 if (( with_whatsapp )); then
-    write_unit whatsapp "$python -u $app/whatsapp_proxy_server.py" "Environment=SMARTIWAY_TLS_CERTIFICATE=$state/tls/cert.pem
+    write_unit whatsapp "$python -u $app/whatsapp_proxy_server.py" "Type=notify
+TimeoutStartSec=15s
+Environment=SMARTIWAY_TLS_CERTIFICATE=$state/tls/cert.pem
 Environment=SMARTIWAY_TLS_KEY=$state/tls/key.pem
 Environment=SMARTIWAY_WHATSAPP_BIND=$listen"
     services+=("$unit-whatsapp.service")
@@ -453,7 +456,8 @@ After=${services[*]}
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl restart "${services[@]}"
+systemctl restart "${services[@]}" ||
+    fail "A service failed to start. For the WhatsApp relay, run: journalctl -u $unit-whatsapp.service -n 40 --no-pager"
 systemctl enable --now "$unit.target"
 ready=0
 for attempt in $(seq 1 40); do

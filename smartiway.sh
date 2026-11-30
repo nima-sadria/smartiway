@@ -9,7 +9,7 @@ fail() { printf 'SmartiWay: %s\n' "$*" >&2; exit 1; }
 
 usage() {
     printf '%s\n' 'smartiway                 Open the maintenance menu' \
-        'smartiway update          Update SmartiWay' \
+        'smartiway update          Update SmartiWay and enable SSH and WhatsApp' \
         'smartiway reset-password  Reset the administrator password and start the panel' \
         'smartiway uninstall       Remove SmartiWay and its data' \
         'smartiway uninstall --dry-run  Preview removal'
@@ -21,9 +21,7 @@ update() {
     read -r host port ssh whatsapp extra < "$root/state/install-profile"
     [[ -n "$host" && -n "$port" && "$ssh" =~ ^[01]$ && "$whatsapp" =~ ^[01]$ && -z "$extra" ]] ||
         fail 'The installation profile is invalid.'
-    flags=(--panel-port "$port")
-    if [[ "$ssh" == 1 ]]; then flags+=(--with-ssh); fi
-    if [[ "$whatsapp" == 1 ]]; then flags+=(--with-whatsapp); fi
+    flags=(--panel-port "$port" --with-ssh --with-whatsapp)
     if [[ "$host" == localhost ]]; then
         flags+=(--local)
     else
