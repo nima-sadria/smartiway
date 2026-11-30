@@ -56,6 +56,8 @@ Updates reuse the installation options and retain users and configuration under 
 
 To enable SSH on an existing installation, rerun `install.sh` with its original options plus `--with-ssh`. The dedicated service listens on TCP 2222. Select **SSH / sshuttle** when creating a user or editing their inbounds, and allow TCP 2222 through the server firewall if you connect from outside.
 
+To enable the WhatsApp relay on an existing installation, add `--with-whatsapp` and keep `--with-ssh` if SSH is already enabled. The relay listens on TCP 8443 (TLS chat), 5222 (chat), and 8199 (media).
+
 ### Uninstall
 
 ```sh

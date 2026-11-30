@@ -129,15 +129,16 @@ if [[ ! -e "$app/config.json" && -z "$password_file" ]]; then
 fi
 profile="$host $panel_port $with_ssh $with_whatsapp"
 enable_ssh=0
+enable_whatsapp=0
 if [[ -f "$state/install-profile" ]]; then
-    current_profile=$(cat "$state/install-profile")
-    if [[ "$current_profile" != "$profile" ]]; then
-        if (( with_ssh )) && [[ "$current_profile" == "$host $panel_port 0 $with_whatsapp" ]]; then
-            enable_ssh=1
-        else
-            fail "Repeat the original hostname, port and service options. Add --with-ssh to enable SSH."
-        fi
-    fi
+    read -r installed_host installed_port installed_ssh installed_whatsapp extra < "$state/install-profile"
+    [[ "$installed_host" == "$host" && "$installed_port" == "$panel_port" && -z "$extra" &&
+       "$installed_ssh" =~ ^[01]$ && "$installed_whatsapp" =~ ^[01]$ ]] ||
+        fail "Repeat the original hostname and panel port."
+    (( with_ssh >= installed_ssh && with_whatsapp >= installed_whatsapp )) ||
+        fail "Include the flags for all optional services already installed."
+    enable_ssh=$((with_ssh - installed_ssh))
+    enable_whatsapp=$((with_whatsapp - installed_whatsapp))
 fi
 
 packages=(ca-certificates curl git python3-venv openssl "$nginx_pcre" "$nginx_ssl" zlib1g libcrypt1)
@@ -148,21 +149,34 @@ apt-get update -q
 apt-get install -qy --no-install-recommends "${packages[@]}"
 
 # Check newly requested listeners without disturbing services already installed.
+probe_optional_service() {
+    local service=$1 exec_start=$2
+    local unit_file="/etc/systemd/system/$service.service"
+    if [[ -e "$unit_file" || -L "$unit_file" ]]; then
+        [[ ! -L "$unit_file" ]] && grep -Fxq "ExecStart=$exec_start" "$unit_file" ||
+            fail "The $service unit is already owned by another installation."
+        if systemctl is-active --quiet "$service.service"; then return 1; fi
+    fi
+    return 0
+}
+
 first_install=0
-probe_ssh=$with_ssh
+probe_ssh=0
+probe_whatsapp=0
 if [[ ! -f "$app/config.json" ]]; then
     first_install=1
-elif (( enable_ssh )); then
-    ssh_unit="/etc/systemd/system/$unit-ssh.service"
-    if [[ -e "$ssh_unit" || -L "$ssh_unit" ]]; then
-        [[ ! -L "$ssh_unit" ]] &&
-            grep -Fxq "ExecStart=/usr/sbin/sshd -D -e -f $state/sshd_config" "$ssh_unit" ||
-            fail "The SmartiWay SSH unit is already owned by another installation."
-        if systemctl is-active --quiet "$unit-ssh.service"; then probe_ssh=0; fi
+    probe_ssh=$with_ssh
+    probe_whatsapp=$with_whatsapp
+else
+    if (( enable_ssh )) && probe_optional_service "$unit-ssh" "/usr/sbin/sshd -D -e -f $state/sshd_config"; then
+        probe_ssh=1
+    fi
+    if (( enable_whatsapp )) && probe_optional_service "$unit-whatsapp" "$root/venv/bin/python -u $app/whatsapp_proxy_server.py"; then
+        probe_whatsapp=1
     fi
 fi
-if (( first_install || (enable_ssh && probe_ssh) )); then
-    python3 - "$listen" "$panel_port" "$first_install" "$probe_ssh" "$with_whatsapp" <<'PY'
+if (( first_install || probe_ssh || probe_whatsapp )); then
+    python3 - "$listen" "$panel_port" "$first_install" "$probe_ssh" "$probe_whatsapp" <<'PY'
 import socket
 import sys
 
@@ -172,10 +186,10 @@ if first_install == "1":
     ports += [(socket.SOCK_STREAM, "127.0.0.1", number) for number in (int(port), 10001, 10002, 10003)]
     ports += [(socket.SOCK_STREAM, listen, number) for number in (443, 587, 8388, 8448, 9000)]
     ports += [(socket.SOCK_DGRAM, listen, number) for number in (8388, 9000)]
-    if whatsapp == "1":
-        ports += [(socket.SOCK_STREAM, listen, number) for number in (5222, 8199, 8443)]
 if ssh == "1":
     ports.append((socket.SOCK_STREAM, listen, 2222))
+if whatsapp == "1":
+    ports += [(socket.SOCK_STREAM, listen, number) for number in (5222, 8199, 8443)]
 for transport, address, number in ports:
     with socket.socket(socket.AF_INET, transport) as listener:
         try:
