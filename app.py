@@ -10,6 +10,7 @@ Services:
 """
 
 import argparse
+import base64
 import getpass
 import html
 import ipaddress
@@ -1335,6 +1336,38 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
 </html>"""
 
 
+def subscription_share_links(singbox_json: str) -> list[str]:
+    links = []
+    for outbound in json.loads(singbox_json)["outbounds"]:
+        protocol = outbound["type"]
+        server = outbound["server"]
+        port = outbound["server_port"]
+        address = f"{url_host(server)}:{port}"
+        if protocol in ("vless", "trojan"):
+            credential = outbound["uuid"] if protocol == "vless" else outbound["password"]
+            params = {
+                "type": "ws", "security": "tls", "sni": outbound["tls"]["server_name"],
+                "host": outbound["transport"]["headers"]["Host"], "path": outbound["transport"]["path"],
+            }
+            if protocol == "vless":
+                params["encryption"] = "none"
+            links.append(f"{protocol}://{urllib.parse.quote(credential, safe='')}@{address}?"
+                         f"{urllib.parse.urlencode(params, quote_via=urllib.parse.quote)}#SmartiWay-{protocol}")
+        elif protocol == "vmess":
+            profile = {
+                "v": "2", "ps": "SmartiWay-vmess", "add": server, "port": str(port), "id": outbound["uuid"],
+                "aid": "0", "scy": "auto", "net": "ws", "type": "none",
+                "host": outbound["transport"]["headers"]["Host"], "path": outbound["transport"]["path"],
+                "tls": "tls", "sni": outbound["tls"]["server_name"],
+            }
+            links.append("vmess://" + base64.b64encode(json.dumps(profile).encode()).decode("ascii"))
+        elif protocol == "shadowsocks":
+            credential = f"{outbound['method']}:{outbound['password']}".encode()
+            userinfo = base64.urlsafe_b64encode(credential).decode("ascii").rstrip("=")
+            links.append(f"ss://{userinfo}@{address}#SmartiWay-shadowsocks")
+    return links
+
+
 def tool_version(*args):
     result = run_diagnostic(*args)
     if result is not None and result.returncode == 0:
@@ -2177,8 +2210,20 @@ class APIHandler(BaseHTTPRequestHandler):
                 fmt = "clash"
             elif "sing-box" in agent:
                 fmt = "sing-box"
+            elif any(name in agent for name in ("shadowrocket", "incy", "happ", "streisand")):
+                fmt = "base64"
+            elif "text/html" in self.headers.get("Accept", "").lower():
+                fmt = "web"
+            else:
+                fmt = "base64"
         if fmt in ("raw", "base64"):
-            return self.send_error_json("Use a supported structured configuration format", 410)
+            links = subscription_share_links(configs["singbox_json"]) if configs["singbox_json"] else []
+            if not links:
+                return self.send_error_json("No assigned inbound supports this format", 404)
+            payload = "\n".join(links) + "\n"
+            if fmt == "base64":
+                payload = base64.b64encode(payload.encode())
+            return self.send_payload(payload, "text/plain; charset=utf-8")
         if fmt in ("clash", "yaml"):
             if not configs["clash_yaml"]:
                 return self.send_error_json("No assigned inbound supports this format", 404)

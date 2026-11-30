@@ -17,7 +17,7 @@ A responsive, zero-leak web management panel and **3X-UI API compatible** contro
 
 * **Root Domain (`https://<YOUR_DOMAIN>/`):** Serves an Nginx Web Server & Gateway Login page so the Proxy Manager Dashboard is hidden from root scanners.
 * **Custom Secret Dashboard Path (`https://<YOUR_DOMAIN>/portal`):** Configurable via `panel_path` in **Settings**.
-* **Subscription Portal (`https://<YOUR_DOMAIN>/sub/<token>`)** provides a private, revocable URL for Mihomo subscriptions and structured configuration downloads.
+* **Subscription Portal (`https://<YOUR_DOMAIN>/sub/<token>`)** provides a private, revocable URL for mobile proxy clients, Mihomo subscriptions and structured configuration downloads.
 * **Nginx controls:** SmartiWay reports its Nginx service status in the authenticated dashboard. The separate Nginx UI project is available for Linux and macOS. Its default port is `9000`, which overlaps the Mieru port in this installer. SmartiWay's installer sets up Nginx on `443`.
 
 ---
@@ -85,7 +85,7 @@ Open `http://localhost:8088`. For a new instance, `init-admin` prompts for a pas
 
 For an existing instance, stop the panel, retain its `config.json`, and run `.venv/bin/python app.py migrate-credentials` as the panel account before restarting. Migration verifies the encrypted records and saves an encrypted backup in `data/users_meta.json.migration.enc`. A legacy administrator password is upgraded after a successful sign-in. Installations using the old default password and administrators who lose their password must use `.venv/bin/python app.py reset-admin` offline and then restart. This also rotates the integration token.
 
-Migrated users need new subscription links. For deployments with proxy services, run **Retry service synchronization** for migrated users before distributing the links. VLESS and VMess client IDs are regenerated during migration. Client apps that expect a raw or Base64 list of credential-bearing links need a structured configuration or a compatible client. The subscription URL itself grants access to the user's configuration and should be shared privately.
+Migrated users need new subscription links. For deployments with proxy services, run **Retry service synchronization** for migrated users before distributing the links. VLESS and VMess client IDs are regenerated during migration. Mobile proxy clients can fetch a Base64 feed of assigned VLESS, VMess, Trojan and Shadowsocks links. Use `?format=raw` for plain text, `?format=base64` to explicitly request Base64 and `?format=web` for the download page. The subscription URL grants access to the user's configuration. Share it privately.
 
 The panel stores administrator passwords as Argon2id hashes. Mieru, Shadowsocks, and SMTP Tunnel still need their operational secrets in private, service-owned configuration files. SMTP clients verify the server certificate using system trust or the configured CA file. Enable `manage_ssh` only when this instance provisions SSH accounts. For legacy SSH records, verify each operating-system account before adopting it. SmartiWay recognizes an existing managed account by its GECOS marker `SmartiWay <user-id>`, using the user's opaque panel ID.
 

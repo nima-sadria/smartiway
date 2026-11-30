@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import http.client
 import importlib
@@ -180,7 +181,31 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(response_headers["Cache-Control"], "no-store")
         self.assertEqual(yaml.safe_load(content)["proxies"][0]["password"], self.user_password)
-        self.assertEqual(self.request("GET", sub_url.path + "?format=raw")[0], 410)
+        status, browser_headers, _ = self.request("GET", sub_url.path, Accept="text/html")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", browser_headers["Content-Type"])
+        status, mobile_headers, encoded = self.request(
+            "GET", sub_url.path, Accept="text/html", **{"User-Agent": "Shadowrocket"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("text/plain", mobile_headers["Content-Type"])
+        self.assertEqual(mobile_headers["Cache-Control"], "no-store")
+        status, _, raw = self.request("GET", sub_url.path + "?format=raw")
+        self.assertEqual(status, 200)
+        self.assertEqual(base64.b64decode(encoded, validate=True), raw)
+        self.assertEqual(self.request("GET", sub_url.path)[2], encoded)
+        links = dict(line.split("://", 1) for line in raw.decode().splitlines())
+        self.assertEqual(set(links), {"vless", "vmess", "trojan", "ss"})
+        vless = urllib.parse.urlsplit("vless://" + links["vless"])
+        self.assertEqual(urllib.parse.parse_qs(vless.query)["path"], ["/vless-ws"])
+        self.assertEqual(urllib.parse.parse_qs(vless.query)["security"], ["tls"])
+        trojan = urllib.parse.urlsplit("trojan://" + links["trojan"])
+        self.assertEqual(urllib.parse.unquote(trojan.username), self.user_password)
+        vmess = json.loads(base64.b64decode(links["vmess"]))
+        self.assertEqual((vmess["net"], vmess["path"], vmess["tls"]), ("ws", "/vmess-ws", "tls"))
+        ss_userinfo = links["ss"].split("@", 1)[0]
+        self.assertEqual(base64.urlsafe_b64decode(ss_userinfo + "=" * (-len(ss_userinfo) % 4)).decode(),
+                         "aes-128-gcm:" + self.user_password)
         self.assertEqual(self.request("GET", "/sub/sample_user?token=old")[0], 400)
         self.assertEqual(self.request("POST", endpoint + "/subscription", {"action": "rotate"}, **headers)[0], 200)
         self.assertEqual(self.request("GET", sub_url.path)[0], 404)
@@ -261,6 +286,10 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("sshuttle", cfg)
         self.assertNotIn("smtp_tunnel", cfg)
         path = urllib.parse.urlsplit(cfg["subscription"]["url"]).path
+        status, _, feed = self.request("GET", path)
+        self.assertEqual(status, 200)
+        self.assertEqual({line.split(b":", 1)[0] for line in base64.b64decode(feed).splitlines()},
+                         {b"vmess", b"ss"})
         self.assertEqual(self.request("GET", path + "/package")[0], 404)
         self.assertEqual(self.request("GET", path + "?format=mieru")[0], 404)
         inbounds = app.build_3xui_inbounds_list("localhost")
