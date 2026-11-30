@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
+import zipfile
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -263,6 +264,40 @@ class SecurityTests(unittest.TestCase):
             headers = {"X-Real-IP": f"192.0.2.{index + 1}"}
             self.assertEqual(self.request("POST", "/api/auth/login", payload, **headers)[0], 401)
         self.assertEqual(self.request("POST", "/api/auth/login", payload)[0], 429)
+
+    def test_ssh_and_smtp_use_their_supported_subscription_formats(self):
+        headers = self.sign_in()
+        self.add_user(headers)
+        users = app.load_users_meta()
+        record = users["sample_user"]
+        record["inbounds"] = ["ssh", "smtp"]
+        app.save_users_meta(users)
+        app.CONFIG.update(manage_ssh=True, ssh_ports=[2222])
+        path = "/sub/" + app.subscription_token(record)
+        key_file = self.store.with_name("ssh-key.pub")
+        public_key = "ssh-ed25519 " + base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+                                                       + secrets.token_bytes(32)).decode("ascii")
+        key_file.write_text(public_key + " test\n", encoding="ascii")
+        with patch.dict(app.os.environ, {"SMARTIWAY_SSH_HOST_KEY_PUB": str(key_file)}):
+            status, _, body = self.request("GET", path + "?format=sing-box")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["outbounds"], [{
+                "type": "ssh", "tag": "ssh", "server": "localhost", "server_port": 2222, "user": "sample_user",
+                "password": self.user_password, "host_key": [public_key],
+            }])
+            self.assertEqual(self.request("GET", path + "?format=base64")[0], 404)
+            status, _, page = self.request("GET", path + "?format=web")
+            self.assertEqual(status, 200)
+            self.assertIn(b"SSH client settings:", page)
+            self.assertIn(b"Download SMTP Tunnel client package", page)
+            self.assertNotIn(self.user_password.encode(), page)
+            status, _, package = self.request("GET", path + "/package")
+            self.assertEqual(status, 200)
+            with zipfile.ZipFile(io.BytesIO(package)) as archive:
+                self.assertIn("client.py", archive.namelist())
+                self.assertIn("config.yaml", archive.namelist())
+        with patch.dict(app.os.environ, {"SMARTIWAY_SSH_HOST_KEY_PUB": ""}):
+            self.assertEqual(self.request("GET", path + "?format=sing-box")[0], 404)
 
     def test_singbox_disables_authenticated_listeners_without_users(self):
         app.save_users_meta({"sample_user": {"deletion_pending": True}})

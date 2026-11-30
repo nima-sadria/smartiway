@@ -69,6 +69,8 @@ Uninstall permanently removes the stack's services, application files, configura
 
 Choose one or more available inbounds in **Add User**. The panel applies the selection to authentication in each service and publishes connection settings only for selected private inbounds. The API accepts `inbounds` with IDs `vless`, `trojan`, `vmess`, `shadowsocks`, `mieru`, `https-proxy`, `ssh` and `smtp`. Existing records and older API clients that omit the field keep the previous assignment behavior. The WhatsApp relay uses its own shared endpoint.
 
+Open the subscription's download page with `?format=web` for SSH connection details and the SMTP Tunnel client package. The installed stack includes assigned SSH accounts in the sing-box JSON export with the server's pinned public host key. Standard Base64 subscriptions contain VLESS, VMess, Trojan and Shadowsocks entries. SMTP Tunnel uses the bundled client.
+
 The selected proxies use the server's outbound connection. Internet reachability depends on the deployment network and the destinations reachable from that server.
 
 ## Manual panel setup and credential migration

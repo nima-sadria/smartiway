@@ -1242,6 +1242,20 @@ rules:
         {"type": "http", "tag": "https-proxy", "server": server_host, "server_port": 8448,
          "username": username, "password": password, "tls": tls},
     ]
+    singbox_outbounds = [entry for entry in singbox_outbounds if entry["tag"] in selected]
+    if "ssh" in selected and CONFIG["manage_ssh"] and ssh_ports:
+        key_file = os.environ.get("SMARTIWAY_SSH_HOST_KEY_PUB")
+        if key_file:
+            try:
+                with open(key_file, encoding="ascii") as stream:
+                    host_key = stream.readline(1024).split()[:2]
+            except (OSError, UnicodeError):
+                host_key = []
+            if len(host_key) == 2 and host_key[0] == "ssh-ed25519":
+                singbox_outbounds.append({
+                    "type": "ssh", "tag": "ssh", "server": server_host, "server_port": ssh_ports[0],
+                    "user": username, "password": password, "host_key": [" ".join(host_key)],
+                })
 
     # 14. Official WhatsApp Proxy (Ports 8443 TLS Chat, 5222 TCP Chat, 8199 Media)
     wa_link_tls = f"https://wa.me/proxy?host={server_host}&chatPort=8443&mediaPort=8199&chatTLS=true"
@@ -1253,9 +1267,7 @@ rules:
         "uuid": user_uuid,
         "server_host": server_host,
         "inbounds": list(selected),
-        "singbox_json": json.dumps({"outbounds": [
-            entry for entry in singbox_outbounds if entry["tag"] in selected
-        ]}, indent=4) if SING_BOX_INBOUNDS.intersection(selected) else "",
+        "singbox_json": json.dumps({"outbounds": singbox_outbounds}, indent=4) if singbox_outbounds else "",
         # WhatsApp Proxy
         "whatsapp_proxy": {
             "host": server_host,
@@ -1310,8 +1322,16 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
                ("client_json", "mieru", "Mieru"))
     links = [f'<li><a href="?format={fmt}" download>Download {name} configuration</a></li>'
              for field, fmt, name in formats if configs[field]]
+    ssh = configs.get("sshuttle")
+    if ssh:
+        host = html.escape(ssh["server_host"])
+        ports = html.escape(", ".join(map(str, ssh["ports"])))
+        user = html.escape(configs["username"])
+        links.append(f"<li>SSH client settings: <code>{host}</code> · TCP <code>{ports}</code> · "
+                     f"user <code>{user}</code>. Use the password supplied with this account.</li>")
     if "smtp_tunnel" in configs:
-        links.append(f'<li><a href="{html.escape(download_path, quote=True)}">Download SMTP Tunnel package</a></li>')
+        links.append(f'<li><a href="{html.escape(download_path, quote=True)}">Download SMTP Tunnel client package</a>'
+                     ' and open it with the included client.</li>')
     downloads = "\n".join(links)
     return f"""<!doctype html>
 <html lang="en">

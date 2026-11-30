@@ -293,6 +293,7 @@ SMARTIWAY_NGINX_CONFIG=$state/nginx.conf
 SMARTIWAY_NGINX_READONLY=1
 SMARTIWAY_SSH_UNIT=$unit-ssh
 SMARTIWAY_SSH_HOME_ROOT=/var/lib/smartiway-ssh-homes
+SMARTIWAY_SSH_HOST_KEY_PUB=$state/ssh-key.pub
 SMARTIWAY_WHATSAPP_UNIT=$unit-whatsapp
 EOF
 
