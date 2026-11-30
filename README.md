@@ -52,6 +52,8 @@ The panel stores administrator passwords as Argon2id hashes. Mieru, Shadowsocks,
 
 Set `public_origin` to the external HTTPS origin and keep the panel backend on a private listener. Add only the reverse proxy's address or network to `trusted_proxies`. The proxy should replace `X-Real-IP` with the peer address.
 
+Set `server_host_override` when clients connect to a different host from the panel. When it is blank, the app uses the hostname from `public_origin` or the configured listener. Set `tls_certificate` and `tls_key` to enable the sing-box HTTPS listener. Pass the corresponding paths to the standalone WhatsApp relay as `SMARTIWAY_TLS_CERTIFICATE` and `SMARTIWAY_TLS_KEY` if it serves TLS. These settings are instance-specific. For installations using older certificate paths, set them explicitly before restarting those services.
+
 Define the following in the Nginx `http` context.
 
 ```nginx

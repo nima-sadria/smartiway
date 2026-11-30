@@ -16,8 +16,8 @@ CHAT_UPSTREAM_PORT = 5222
 MEDIA_UPSTREAM_HOST = "mmg.whatsapp.net"
 MEDIA_UPSTREAM_PORT = 443
 
-CERT_FILE = "/etc/ssl/certs/irtouk.uk.crt"
-KEY_FILE = "/etc/ssl/private/irtouk.uk.key"
+CERT_FILE = os.environ.get("SMARTIWAY_TLS_CERTIFICATE", "")
+KEY_FILE = os.environ.get("SMARTIWAY_TLS_KEY", "")
 
 async def pipe_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     try:

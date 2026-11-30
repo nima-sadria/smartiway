@@ -6,33 +6,33 @@
   <meta name="theme-color" content="#020617">
   <meta name="referrer" content="no-referrer">
   <link rel="icon" type="image/svg+xml" href="/favicon.ico">
-  <title>Multi-Protocol Proxy & Tunnel Manager - irtouk.uk</title>
+  <title>SmartiWay</title>
+  <script>
+    try {
+      const theme = localStorage.getItem('mieru_theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.className = theme === 'dark' ? 'dark' : 'light';
+    } catch {}
+  </script>
   <link rel="stylesheet" href="/panel.css">
   <link rel="stylesheet" href="/style.css?v=5.0">
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-blue-600 selection:text-white">
 
   <!-- ==================== LOGIN VIEW ==================== -->
-  <div id="login-view" class="flex-1 flex items-center justify-center p-4">
+  <div id="login-view" class="hidden flex-1 flex items-center justify-center p-4">
     <div class="glass-card w-full max-w-md p-6 sm:p-8 relative overflow-hidden">
-      <div class="absolute -top-10 -right-10 w-32 h-32 bg-blue-500/10 rounded-full blur-2xl pointer-events-none"></div>
 
-      <div class="flex items-center gap-3.5 mb-6">
-        <div class="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-blue-500/20 shrink-0">
-          見
-        </div>
-        <div>
-          <h1 class="text-lg sm:text-xl font-bold text-white tracking-tight">Tunnel & Proxy Manager</h1>
-          <p class="text-xs text-slate-400">irtouk.uk &bull; Mieru &bull; Sing-box &bull; WhatsApp &bull; SMTP</p>
-        </div>
+      <div class="login-heading">
+        <span class="wordmark-icon" aria-hidden="true">S</span>
+        <button class="panel-action" type="button" data-theme-toggle>Theme</button>
       </div>
-
+      <h1 class="login-title">Sign in to SmartiWay</h1>
       <div id="login-error" class="hidden mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-xs flex items-center gap-2">
         <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
         <span id="login-error-text">Invalid credentials</span>
       </div>
 
-      <form id="form-login" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
+      <form novalidate id="form-login" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
         <div>
           <label for="login-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Username</label>
           <input type="text" id="login-username" name="username" required autocomplete="username" style="font-size: 16px; min-height: 44px;" class="w-full px-4 py-3 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-blue-500 transition-colors" placeholder="admin">
@@ -50,230 +50,47 @@
 
   <!-- ==================== DASHBOARD VIEW ==================== -->
   <div id="dashboard-view" class="hidden flex-1 flex flex-col">
-    <!-- Top Navigation Bar (Responsive 1-row on desktop >= 1024px, clean 2-row on mobile) -->
-    <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-40">
-      <div class="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-8 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-        
-        <!-- Brand & Live Status Row -->
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2.5">
-            <div class="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 font-bold text-lg shrink-0">
-              見
-            </div>
-            <div>
-              <div class="flex items-center gap-2">
-                <span class="font-bold text-base sm:text-lg text-white leading-tight">Proxy Manager</span>
-                <span class="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-blue-400 border border-slate-700 font-mono">irtouk.uk</span>
-              </div>
-              <p class="text-xs text-slate-400 hidden sm:block">Protected Custom Path &bull; Zero DNS/IP Leak &bull; All Protocols Active</p>
-            </div>
-          </div>
-
-          <!-- Mobile-only quick status pill -->
-          <div class="flex lg:hidden items-center gap-1.5">
-            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/90 border border-slate-700 text-xs font-medium">
-              <span id="status-dot-mobile" class="pulse-green"></span>
-              <span id="status-text-mobile" class="text-emerald-400 font-mono">RUNNING</span>
-            </div>
-          </div>
+    <header class="panel-header">
+      <div class="panel-frame panel-header-inner">
+        <div class="panel-brand">
+          <span class="wordmark-icon" aria-hidden="true">S</span>
+          <strong>SmartiWay</strong>
+          <span class="panel-host" data-server-host>Loading host…</span>
         </div>
-
-        <!-- Toolbar Buttons Row (1 row on desktop >= 1024px, scrollable on narrow screens) -->
-        <div class="flex items-center gap-2 lg:gap-2.5 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0">
-          <!-- DNS Shield Status Button -->
-          <button type="button" id="btn-dns-shield" onclick="window.openDnsModal && window.openDnsModal()" aria-label="Anti-DNS Leak and IP Shield Status" class="min-touch shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/30 border border-emerald-500/30 text-xs font-medium text-emerald-400 transition cursor-pointer" title="Anti-DNS-Leak & IP Shield Active (Tap to test)">
-            <svg class="w-4 h-4 text-emerald-400 shrink-0 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-            <span class="font-mono text-xs font-bold pointer-events-none">DNS: 0% LEAK</span>
-          </button>
-
-          <!-- Server Status Pill (Desktop) -->
-          <div id="status-pill" class="hidden lg:flex min-touch shrink-0 items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800/80 border border-slate-700/60 text-xs font-medium">
-            <span id="status-dot" class="pulse-green"></span>
-            <span id="status-text" class="text-emerald-400 font-mono">RUNNING</span>
-          </div>
-
-          <!-- Theme Switcher Button -->
-          <button type="button" id="theme-toggle" onclick="window.toggleTheme && window.toggleTheme()" aria-label="Toggle Light and Dark Theme" class="min-touch shrink-0 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-slate-700 text-xs font-medium text-amber-400 transition flex items-center gap-1.5 cursor-pointer" title="Toggle Light/Dark Theme">
-            <span id="theme-icon-sun" class="pointer-events-none">☀️</span>
-            <span id="theme-icon-moon" class="hidden pointer-events-none">🌙</span>
-            <span class="hidden md:inline text-slate-300 pointer-events-none">Theme</span>
-          </button>
-
-          <!-- Nginx & SSL Manager Button (Hidden Publicly, Managed Inside Dashboard) -->
-          <button type="button" id="btn-nginx-ui" onclick="window.openNginxModal && window.openNginxModal()" aria-label="Manage Nginx Web Server and Certbot SSL" class="min-touch shrink-0 px-3 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/30 border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer" title="Manage Nginx & Certbot SSL (Hidden from public)">
-            <svg class="w-4 h-4 shrink-0 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"/></svg>
-            <span class="pointer-events-none">Nginx UI</span>
-          </button>
-
-          <!-- Reload Services Button -->
-          <button type="button" id="btn-reload" onclick="window.promptReloadServices && window.promptReloadServices()" aria-label="Hot Reload All Proxy and Tunnel Services" title="Hot reload all proxy & tunnel services" class="min-touch shrink-0 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-slate-700 text-xs font-medium text-slate-200 transition flex items-center gap-1.5 cursor-pointer">
-            <svg class="w-4 h-4 text-blue-400 shrink-0 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-            <span class="pointer-events-none">Reload</span>
-          </button>
-
-          <!-- Logs Button -->
-          <button type="button" id="btn-logs" onclick="window.openLogsModal && window.openLogsModal()" aria-label="View System Proxy Logs" class="min-touch shrink-0 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-slate-700 text-xs font-medium text-slate-200 transition flex items-center gap-1.5 cursor-pointer" title="View System Proxy Logs">
-            <svg class="w-4 h-4 text-indigo-400 shrink-0 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-            <span class="pointer-events-none">Logs</span>
-          </button>
-
-          <!-- Settings Button -->
-          <button type="button" id="btn-settings" onclick="window.openSettingsModal && window.openSettingsModal()" aria-label="Panel, Custom Path and 3X-UI API Settings" class="min-touch shrink-0 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-slate-700 text-xs font-medium text-slate-200 transition flex items-center gap-1.5 cursor-pointer" title="Panel, Custom Path & 3X-UI API Settings">
-            <svg class="w-4 h-4 text-amber-400 shrink-0 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-            <span class="pointer-events-none">Settings</span>
-          </button>
-
-          <!-- Logout Button -->
-          <button type="button" id="btn-logout" onclick="window.logoutPanel && window.logoutPanel()" aria-label="Sign Out of Panel" class="min-touch shrink-0 px-3 py-2 rounded-xl bg-slate-800 hover:bg-red-500/20 hover:text-red-400 border border-slate-700 text-slate-300 text-xs font-medium transition flex items-center gap-1 cursor-pointer" title="Sign Out">
-            <svg class="w-4 h-4 shrink-0 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
-            <span class="pointer-events-none">Exit</span>
-          </button>
-        </div>
+        <nav class="panel-actions" aria-label="Panel actions">
+          <button type="button" class="panel-action" id="btn-dns-shield">DNS check</button>
+          <button type="button" class="panel-action" id="btn-nginx-ui">Nginx</button>
+          <button type="button" class="panel-action" id="btn-reload">Reload services</button>
+          <button type="button" class="panel-action" id="btn-logs">Logs</button>
+          <button type="button" class="panel-action" id="btn-settings">Settings</button>
+          <button type="button" class="panel-action" data-theme-toggle>Theme</button>
+          <button type="button" class="panel-action" id="btn-logout">Sign out</button>
+        </nav>
       </div>
     </header>
 
-    <!-- Main Content Area -->
-    <main class="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7 w-full flex-1">
-      
-      <!-- Multi-Protocol Services Status Banner (All 6 Cards Interactive!) -->
-      <div class="mb-6 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-slate-900 to-slate-900/60 border border-slate-800">
-        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-          <div class="flex items-center gap-2">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span class="text-xs font-bold uppercase tracking-wider text-slate-300">Active Multi-Protocol Inbounds (Tap any service to view config)</span>
-          </div>
-          <span class="text-[11px] text-emerald-400 font-mono font-semibold">irtouk.uk &bull; Let's Encrypt TLS &bull; HTTPS Proxy Active</span>
+    <main class="panel-frame panel-main">
+      <section class="overview" aria-labelledby="overview-title">
+        <h1 id="overview-title">Server overview</h1>
+        <p id="status-summary" role="status">Checking services…</p>
+        <dl class="overview-metrics">
+          <div><dt>Managed users</dt><dd id="stat-total-users">—</dd></div>
+          <div><dt>Proxy host</dt><dd class="panel-host" data-server-host>—</dd><span id="stat-ports"></span></div>
+          <div><dt>Mieru connections</dt><dd id="stat-active-conns">—</dd><span id="stat-mtu"></span></div>
+          <div><dt>Mieru traffic</dt><dd id="stat-total-traffic">—</dd><span id="stat-traffic-split"></span></div>
+        </dl>
+      </section>
+
+      <section class="panel-services" aria-labelledby="services-title">
+        <h2 id="services-title">Services</h2>
+        <div class="service-grid">
+          <button type="button" class="service-card" data-service="mieru" data-service-tab="simple"><strong>Mieru</strong><span class="service-state">Checking…</span><small></small></button>
+          <button type="button" class="service-card" data-service="sing_box" data-service-tab="multi"><strong>sing-box</strong><span class="service-state">Checking…</span><small></small></button>
+          <button type="button" class="service-card" data-service="sshuttle" data-service-tab="sshuttle"><strong>SSH</strong><span class="service-state">Checking…</span><small></small></button>
+          <button type="button" class="service-card" data-service="smtp_tunnel" data-service-tab="smtp"><strong>SMTP Tunnel</strong><span class="service-state">Checking…</span><small></small></button>
+          <button type="button" class="service-card" data-service="whatsapp_proxy" data-service-tab="whatsapp"><strong>WhatsApp relay</strong><span class="service-state">Checking…</span><small></small></button>
         </div>
-        
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 sm:gap-3">
-          <!-- Service 1: Mieru -->
-          <button type="button" id="card-service-mieru" data-service-tab="simple" class="text-left p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-emerald-500/50 active:scale-[0.99] flex items-center justify-between transition group cursor-pointer">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-              <div>
-                <div class="text-xs font-bold text-white group-hover:text-emerald-400 transition">Mieru Proxy</div>
-                <div class="text-[10px] text-slate-400 font-mono">TCP/UDP 9000-9010</div>
-              </div>
-            </div>
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">mita</span>
-          </button>
-
-          <!-- Service 2: Sing-box VLESS/Trojan/HTTPS/SS -->
-          <button type="button" id="card-service-singbox" data-service-tab="multi" class="text-left p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-cyan-500/50 active:scale-[0.99] flex items-center justify-between transition group cursor-pointer">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-              <div>
-                <div class="text-xs font-bold text-white group-hover:text-cyan-400 transition">VLESS / HTTPS / SS</div>
-                <div class="text-[10px] text-slate-400 font-mono">443 TLS &bull; 8448 HTTPS</div>
-              </div>
-            </div>
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">TLS</span>
-          </button>
-
-          <!-- Service 3: WhatsApp Proxy -->
-          <button type="button" id="card-service-whatsapp" data-service-tab="whatsapp" class="text-left p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-green-500/50 active:scale-[0.99] flex items-center justify-between transition group cursor-pointer">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-green-400 animate-pulse shrink-0"></span>
-              <div>
-                <div class="text-xs font-bold text-white group-hover:text-green-400 transition">WhatsApp Proxy</div>
-                <div class="text-[10px] text-slate-400 font-mono">8443 TLS &bull; 8199 Media</div>
-              </div>
-            </div>
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-green-500/10 text-green-400 border border-green-500/20">WA</span>
-          </button>
-
-          <!-- Service 4: sshuttle & HTTP Injector SSH -->
-          <button type="button" id="card-service-ssh" data-service-tab="tunnel" class="text-left p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-blue-500/50 active:scale-[0.99] flex items-center justify-between transition group cursor-pointer">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-              <div>
-                <div class="text-xs font-bold text-white group-hover:text-blue-400 transition">SSH Tunnel VPN</div>
-                <div class="text-[10px] text-slate-400 font-mono">Ports 22 &bull; 2222</div>
-              </div>
-            </div>
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">ssh</span>
-          </button>
-
-          <!-- Service 5: SMTP Tunnel -->
-          <button type="button" id="card-service-smtp" data-service-tab="smtp" class="text-left p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-purple-500/50 active:scale-[0.99] flex items-center justify-between transition group cursor-pointer">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-              <div>
-                <div class="text-xs font-bold text-white group-hover:text-purple-400 transition">SMTP DPI Tunnel</div>
-                <div class="text-[10px] text-slate-400 font-mono">Port 587 STARTTLS</div>
-              </div>
-            </div>
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/10 text-purple-400 border border-purple-500/20">smtp</span>
-          </button>
-
-          <!-- Service 6: Anti-DNS-Leak Shield -->
-          <button type="button" id="card-service-dns" onclick="window.openDnsModal && window.openDnsModal()" class="text-left p-3 rounded-xl bg-slate-950/70 border border-emerald-500/30 hover:border-emerald-500/70 active:scale-[0.99] flex items-center justify-between transition group cursor-pointer" title="Tap to view DNS Shield details & run live probe">
-            <div class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
-              <div>
-                <div class="text-xs font-bold text-white flex items-center gap-1 group-hover:text-emerald-300 transition">
-                  <span>DNS/IP Shield</span>
-                </div>
-                <div class="text-[10px] text-emerald-400/90 font-mono">0% Leak &bull; DoH/DoT</div>
-              </div>
-            </div>
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Safe</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Stats Cards Grid (2x2 on mobile, 4x1 on desktop) -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6 sm:mb-8">
-        
-        <!-- Total Users -->
-        <div class="glass-card p-4 sm:p-5">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-slate-400">Total Users</span>
-            <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
-            </div>
-          </div>
-          <div class="text-xl sm:text-2xl font-bold text-white" id="stat-total-users">-</div>
-          <p class="text-[11px] text-slate-400 mt-1">Synchronized accounts</p>
-        </div>
-
-        <!-- Server Domain & Ports -->
-        <div class="glass-card p-4 sm:p-5">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-slate-400">Domain / Host</span>
-            <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"/></svg>
-            </div>
-          </div>
-          <div class="text-sm sm:text-base font-bold text-emerald-400 truncate font-mono" id="stat-server-ip">irtouk.uk</div>
-          <p class="text-[11px] text-slate-400 mt-1 font-mono truncate" id="stat-ports">443 &bull; 8443 &bull; 8448 &bull; 9000 &bull; 587</p>
-        </div>
-
-        <!-- Active Connections -->
-        <div class="glass-card p-4 sm:p-5">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-slate-400">Connections</span>
-            <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-            </div>
-          </div>
-          <div class="text-xl sm:text-2xl font-bold text-white" id="stat-active-conns">-</div>
-          <p class="text-[11px] text-slate-400 mt-1 font-mono truncate" id="stat-mtu">MTU 1400</p>
-        </div>
-
-        <!-- Total Traffic -->
-        <div class="glass-card p-4 sm:p-5">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-slate-400">Total Traffic</span>
-            <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-purple-500/10 text-purple-400 flex items-center justify-center">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/></svg>
-            </div>
-          </div>
-          <div class="text-sm sm:text-base font-bold text-white" id="stat-total-traffic">-</div>
-          <p class="text-[11px] text-slate-400 mt-1 font-mono truncate" id="stat-traffic-split">↓ 0 B  ↑ 0 B</p>
-        </div>
-
-      </div>
+      </section>
 
       <!-- Users Management Card -->
       <div class="glass-card overflow-hidden">
@@ -281,13 +98,12 @@
         <!-- Table Header & Toolbar -->
         <div class="p-4 sm:p-5 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3.5">
           <div>
-            <h2 class="text-base sm:text-lg font-bold text-white">Proxy Users & Single Subscriptions</h2>
-            <p class="text-xs text-slate-400 mt-0.5">3X-UI API compatible (Inbounds, Clients & Notes) &bull; Subscription path <code class="text-emerald-400 font-mono">/sub/&lt;username&gt;</code></p>
+            <h2 class="text-base sm:text-lg font-bold text-white">Users and subscriptions</h2>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+          <div class="user-tools flex flex-wrap items-center gap-2.5 w-full md:w-auto">
             <!-- Search bar -->
-            <div class="relative flex-1 sm:w-56">
+            <div class="user-search-field relative flex-1 sm:w-56">
               <label for="user-search" class="sr-only">Search user or note</label>
               <svg class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
               <input type="text" id="user-search" placeholder="Search user or note..." style="font-size: 16px; min-height: 44px;" class="w-full pl-9 pr-3 py-2.5 min-h-[44px] bg-slate-900 border border-slate-700/80 rounded-xl text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition">
@@ -306,7 +122,7 @@
             </div>
 
             <!-- Add User Button -->
-            <button type="button" id="btn-add-user" onclick="window.openAddUserModal && window.openAddUserModal()" aria-label="Add New Proxy User" class="min-touch px-4 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-blue-600/30 transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer">
+            <button type="button" id="btn-add-user" aria-label="Add New Proxy User" class="min-touch px-4 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-blue-600/30 transition flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer">
               <svg class="w-4 h-4 shrink-0 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
               <span class="pointer-events-none">Add User</span>
             </button>
@@ -327,22 +143,18 @@
         </div>
 
         <!-- Empty state placeholder -->
-        <div id="empty-users" class="hidden p-10 sm:p-12 text-center">
+        <div id="empty-users" class="p-6 text-center" role="status">
           <div class="w-12 h-12 rounded-full bg-slate-800 text-slate-500 flex items-center justify-center mx-auto mb-3">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
           </div>
-          <p class="text-sm font-medium text-slate-300">No users found</p>
-          <p class="text-xs text-slate-500 mt-1">Tap the "Add User" button to register a new proxy user.</p>
+          <p id="users-state" class="text-sm font-medium text-slate-300">Loading users...</p>
+          <p id="users-state-hint" class="text-xs text-slate-500 mt-1"></p>
         </div>
 
       </div>
 
     </main>
 
-    <!-- Footer -->
-    <footer class="border-t border-slate-900 py-5 px-4 text-center text-xs text-slate-500">
-      Multi-Protocol Proxy & Tunnel Manager &bull; irtouk.uk &bull; Mieru &bull; Sing-box HTTPS &bull; WhatsApp Proxy &bull; sshuttle &bull; SMTP Tunnel
-    </footer>
   </div>
 
   <!-- ==================== MODALS ==================== -->
@@ -357,10 +169,10 @@
           </span>
           <span>Add New Proxy User</span>
         </h3>
-        <button type="button" aria-label="Close add user dialog" onclick="window.closeModal('modal-add-user')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
+        <button type="button" aria-label="Close add user dialog" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
       </div>
 
-      <form id="form-add-user" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
+      <form novalidate id="form-add-user" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
         <div>
           <label for="add-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
           <input type="text" id="add-username" name="username" required autocomplete="username" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white placeholder-slate-500 focus:outline-none focus:border-blue-500" placeholder="e.g. alice, phone_user, john" pattern="^[a-zA-Z0-9_\-\.]+$">
@@ -386,7 +198,7 @@
         </div>
 
         <div class="pt-4 border-t border-slate-800 flex justify-end gap-2.5">
-          <button type="button" onclick="window.closeModal('modal-add-user')" class="modal-close min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer">Cancel</button>
+          <button type="button" class="modal-close min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer">Cancel</button>
           <button type="submit" id="btn-submit-add-user" class="min-touch px-5 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-blue-600/30 transition flex items-center gap-2 cursor-pointer">
             <span>Create User</span>
           </button>
@@ -408,7 +220,7 @@
           </h3>
           <p class="text-[11px] text-slate-400 mt-0.5">Universal subscription link & individual protocol endpoints</p>
         </div>
-        <button type="button" aria-label="Close configuration modal" onclick="window.closeModal('modal-config')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none shrink-0 cursor-pointer">&times;</button>
+        <button type="button" aria-label="Close configuration modal" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none shrink-0 cursor-pointer">&times;</button>
       </div>
 
       <!-- Config Tabs (9 Tabs with horizontal scroll) -->
@@ -453,7 +265,7 @@
         </div>
 
         <div>
-          <label for="config-sub-link" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Subscription URL (irtouk.uk/sub/...)</label>
+          <label for="config-sub-link" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Subscription URL</label>
           <div class="flex items-stretch gap-2">
             <input id="config-sub-link" type="text" readonly class="flex-1 min-w-0 px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-emerald-400 focus:outline-none select-all">
             <button type="button" id="btn-copy-sub-link" aria-label="Copy subscription link" class="min-touch px-4 py-2.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs font-semibold transition shadow-sm shrink-0 cursor-pointer">
@@ -466,7 +278,7 @@
         </div>
 
         <div class="flex justify-center">
-          <a id="btn-open-sub-web" href="#" target="_blank" rel="noopener noreferrer" class="w-full sm:w-auto justify-center px-4 py-2 bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium flex items-center gap-1.5 transition">
+          <a id="btn-open-sub-web" hidden target="_blank" rel="noopener noreferrer" class="w-full sm:w-auto justify-center px-4 py-2 bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium flex items-center gap-1.5 transition">
             <svg class="w-3.5 h-3.5 text-blue-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
             <span>Open Standalone User Portal Page (/sub/...)</span>
           </a>
@@ -508,7 +320,7 @@
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
           <div class="p-2.5 bg-slate-900/70 rounded-xl border border-slate-800">
             <div class="text-[10px] text-slate-400 uppercase font-semibold">Proxy Host</div>
-            <div id="wa-host-display" class="font-mono text-emerald-400 font-bold select-all mt-0.5">irtouk.uk</div>
+            <div id="wa-host-display" class="font-mono text-emerald-400 font-bold select-all mt-0.5">—</div>
           </div>
           <div class="p-2.5 bg-slate-900/70 rounded-xl border border-slate-800">
             <div class="text-[10px] text-slate-400 uppercase font-semibold">Chat Port (TLS)</div>
@@ -521,7 +333,7 @@
         </div>
 
         <div class="flex justify-center pt-1">
-          <a id="btn-open-wa-link" href="#" target="_blank" rel="noopener noreferrer" class="min-touch px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-emerald-600/30 flex items-center gap-2 transition cursor-pointer">
+          <a id="btn-open-wa-link" hidden target="_blank" rel="noopener noreferrer" class="min-touch px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-emerald-600/30 flex items-center gap-2 transition cursor-pointer">
             <span>💬 Open Directly in WhatsApp</span>
           </a>
         </div>
@@ -536,14 +348,14 @@
       <div id="tab-content-tunnel" class="hidden space-y-3.5">
         <div class="p-3 bg-slate-900 border border-slate-800 rounded-xl text-xs space-y-1">
           <div class="font-bold text-white">HTTP Injector & NPV Tunnel SSH Configuration</div>
-          <p class="text-slate-400">Use SSH Direct (Port 22/2222) or SSH over SSL/TLS with SNI <code class="font-mono text-emerald-400">irtouk.uk</code>.</p>
+          <p class="text-slate-400">Copy the host and credentials below into your SSH client.</p>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           <div class="p-3 bg-slate-900/60 rounded-xl border border-slate-800 flex items-center justify-between">
             <div>
               <div class="text-[10px] text-slate-400 uppercase font-semibold">SSH Host</div>
-              <div id="tunnel-host-display" class="font-mono text-emerald-400 font-bold select-all mt-0.5">irtouk.uk</div>
+              <div id="tunnel-host-display" class="font-mono text-emerald-400 font-bold select-all mt-0.5">—</div>
             </div>
             <button type="button" id="btn-copy-tunnel-host" aria-label="Copy SSH tunnel host" class="min-touch px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 text-xs font-medium cursor-pointer">Copy</button>
           </div>
@@ -596,7 +408,7 @@
       <!-- Tab Content 3: sshuttle VPN -->
       <div id="tab-content-sshuttle" class="hidden space-y-3.5">
         <div class="p-3 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-300">
-          <div class="font-bold text-white mb-1">Transparent VPN over SSH (irtouk.uk)</div>
+          <div class="font-bold text-white mb-1">Transparent VPN over SSH</div>
           <p class="text-slate-400">Routes all traffic & DNS through an encrypted SSH tunnel.</p>
         </div>
 
@@ -622,10 +434,10 @@
         <div class="p-3 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-300">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div>
-              <div class="font-bold text-white mb-0.5">Covert SMTP DPI-Bypass Tunnel (irtouk.uk:587)</div>
+              <div class="font-bold text-white mb-0.5">SMTP Tunnel</div>
               <p class="text-slate-400 text-[11px]">Disguises SOCKS5 traffic as Postfix SMTP STARTTLS email handshakes.</p>
             </div>
-            <a id="btn-download-smtp-zip" href="#" class="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-purple-600/30 whitespace-nowrap transition flex items-center justify-center gap-1.5 shrink-0">
+            <a id="btn-download-smtp-zip" hidden class="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-semibold shadow-lg shadow-purple-600/30 whitespace-nowrap transition flex items-center justify-center gap-1.5 shrink-0">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
               <span>Download Client ZIP</span>
             </a>
@@ -662,7 +474,7 @@
       </div>
 
       <div class="pt-4 mt-4 border-t border-slate-800 flex justify-end">
-        <button type="button" onclick="window.closeModal('modal-config')" class="modal-close w-full sm:w-auto px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold cursor-pointer">Close</button>
+        <button type="button" class="modal-close w-full sm:w-auto px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold cursor-pointer">Close</button>
       </div>
     </div>
   </div>
@@ -677,10 +489,10 @@
           </span>
           <span>Edit User &bull; <span id="edit-pwd-username" class="text-blue-400 font-mono"></span></span>
         </h3>
-        <button type="button" aria-label="Close edit user dialog" onclick="window.closeModal('modal-edit-pwd')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
+        <button type="button" aria-label="Close edit user dialog" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
       </div>
 
-      <form id="form-edit-pwd" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
+      <form novalidate id="form-edit-pwd" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
         <div>
           <div class="flex items-center justify-between mb-1.5">
             <label for="edit-new-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Password (min 10 chars)</label>
@@ -701,7 +513,7 @@
         </div>
 
         <div class="pt-4 border-t border-slate-800 flex justify-end gap-2.5">
-          <button type="button" onclick="window.closeModal('modal-edit-pwd')" class="modal-close min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-medium cursor-pointer">Cancel</button>
+          <button type="button" class="modal-close min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-medium cursor-pointer">Cancel</button>
           <button type="submit" id="btn-submit-edit-pwd" class="min-touch px-5 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-blue-600/30 transition cursor-pointer">
             Save Changes
           </button>
@@ -720,7 +532,7 @@
       <p class="text-xs text-slate-300 mb-6 leading-relaxed">Are you sure you want to permanently delete user <span id="delete-username-display" class="font-mono text-red-400 font-bold"></span>? This will revoke access across all proxy services.</p>
       
       <div class="flex justify-center gap-3">
-        <button type="button" onclick="window.closeModal('modal-delete')" class="modal-close min-touch flex-1 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Cancel</button>
+        <button type="button" class="modal-close min-touch flex-1 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Cancel</button>
         <button type="button" id="btn-confirm-delete" class="min-touch flex-1 py-2.5 min-h-[44px] bg-red-600 hover:bg-red-500 active:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-red-600/30 transition cursor-pointer">Delete User</button>
       </div>
     </div>
@@ -733,10 +545,10 @@
         <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
       </div>
       <h3 class="text-base font-bold text-white mb-2">Hot Reload Services</h3>
-      <p class="text-xs text-slate-300 mb-6 leading-relaxed">Are you sure you want to hot-reload all proxy and tunnel services on <b>irtouk.uk</b>? Active client connections will be gracefully preserved.</p>
+      <p class="text-xs text-slate-300 mb-6 leading-relaxed">Reload the running proxy services? This may interrupt active connections.</p>
       
       <div class="flex justify-center gap-3">
-        <button type="button" onclick="window.closeModal('modal-reload')" class="modal-close min-touch flex-1 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Cancel</button>
+        <button type="button" class="modal-close min-touch flex-1 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Cancel</button>
         <button type="button" id="btn-confirm-reload" class="min-touch flex-1 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-blue-600/30 transition cursor-pointer">Confirm Reload</button>
       </div>
     </div>
@@ -760,97 +572,30 @@
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
             <span>Refresh</span>
           </button>
-          <button type="button" aria-label="Close logs dialog" onclick="window.closeModal('modal-logs')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
+          <button type="button" aria-label="Close logs dialog" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
         </div>
       </div>
 
       <pre id="logs-container" class="code-block h-72 sm:h-80 text-xs"></pre>
 
       <div class="pt-4 mt-4 border-t border-slate-800 flex justify-end">
-        <button type="button" onclick="window.closeModal('modal-logs')" class="modal-close min-touch w-full sm:w-auto px-5 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Close</button>
+        <button type="button" class="modal-close min-touch w-full sm:w-auto px-5 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Close</button>
       </div>
     </div>
   </div>
 
-  <!-- 5.5 DNS & IP Leak Shield Modal -->
   <div id="modal-dns" class="modal-overlay">
     <div class="modal-content p-5 sm:p-6 max-w-xl">
-      <div class="flex items-center justify-between pb-3.5 border-b border-slate-800 mb-4">
-        <div class="flex items-center gap-2.5">
-          <span class="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-          </span>
-          <div>
-            <h3 class="text-base font-bold text-white">Anti-DNS-Leak & Client IP Shield</h3>
-            <p class="text-xs text-slate-400">Zero DNS Leak + Zero Client IP Forwarding across all inbounds</p>
-          </div>
-        </div>
-        <button type="button" aria-label="Close DNS shield dialog" onclick="window.closeModal('modal-dns')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none shrink-0 cursor-pointer">&times;</button>
+      <div class="dialog-heading">
+        <h3>Server DNS check</h3>
+        <button type="button" class="modal-close panel-action" aria-label="Close DNS check">Close</button>
       </div>
-
-      <!-- Shield Status Banner -->
-      <div class="p-3.5 sm:p-4 rounded-xl bg-emerald-950/40 border border-emerald-500/30 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="flex items-center gap-3">
-          <span class="w-3 h-3 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
-          <div>
-            <div class="text-xs sm:text-sm font-bold text-emerald-400 font-mono">0% DNS LEAK &bull; 0% CLIENT IP LEAK</div>
-            <p class="text-xs text-slate-300 mt-0.5">All outbound DNS uses DoH/DoT; client headers stripped</p>
-          </div>
-        </div>
-        <button type="button" id="btn-run-dns-test" onclick="window.runDnsTest && window.runDnsTest()" aria-label="Run live DNS leak test" class="min-touch px-4 py-2 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-emerald-600/30 transition flex items-center justify-center gap-1.5 shrink-0 cursor-pointer">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/></svg>
-          <span>Run Live Test</span>
-        </button>
-      </div>
-
-      <!-- Test Output Box -->
-      <div id="dns-test-result" class="hidden p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-emerald-400 mb-4"></div>
-
-      <!-- Inbound Protections Breakdown -->
-      <div class="space-y-2.5 mb-4">
-        <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">Inbound Protection Matrix</div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
-            <div class="font-bold text-white flex items-center justify-between">
-              <span>Sing-box (VLESS / HTTPS / SS)</span>
-              <span class="text-xs text-emerald-400 font-mono">DoH</span>
-            </div>
-            <p class="text-xs text-slate-400 mt-1">Encrypted DoH + hijack-dns + zero X-Forwarded-For</p>
-          </div>
-
-          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
-            <div class="font-bold text-white flex items-center justify-between">
-              <span>Mieru Proxy (mita)</span>
-              <span class="text-xs text-emerald-400 font-mono">DoT (Port 853)</span>
-            </div>
-            <p class="text-xs text-slate-400 mt-1">Strict DNS-over-TLS via systemd-resolved</p>
-          </div>
-
-          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
-            <div class="font-bold text-white flex items-center justify-between">
-              <span>sshuttle VPN</span>
-              <span class="text-xs text-emerald-400 font-mono">--dns Tunnel</span>
-            </div>
-            <p class="text-xs text-slate-400 mt-1">Intercepts client port 53 & resolves over SSH</p>
-          </div>
-
-          <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800">
-            <div class="font-bold text-white flex items-center justify-between">
-              <span>Clash / Mihomo Profiles</span>
-              <span class="text-xs text-emerald-400 font-mono">Fake-IP</span>
-            </div>
-            <p class="text-xs text-slate-400 mt-1">Synthetic IP pool (198.18.0.0/16) stops ISP leaks</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="pt-4 mt-4 border-t border-slate-800 flex justify-end">
-        <button type="button" onclick="window.closeModal('modal-dns')" class="modal-close min-touch w-full sm:w-auto px-5 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Close</button>
-      </div>
+      <p class="mb-4 text-sm text-slate-400">Checks hostname resolution on the server. Client traffic requires its own DNS check.</p>
+      <button type="button" id="btn-run-dns-test" class="panel-action">Run check</button>
+      <p id="dns-test-result" class="mt-3 text-sm" role="status"></p>
     </div>
   </div>
 
-  <!-- 5.8 Nginx & Certbot SSL Management Modal (Hidden Publicly, Accessible Only After Login) -->
   <div id="modal-nginx" class="modal-overlay">
     <div class="modal-content p-5 sm:p-6 max-w-2xl">
       <div class="flex items-center justify-between pb-3.5 border-b border-slate-800 mb-4">
@@ -863,34 +608,34 @@
             <p class="text-xs text-slate-400">Public port :8090 is hidden (`127.0.0.1:8090` only) &bull; Managed securely inside dashboard</p>
           </div>
         </div>
-        <button type="button" aria-label="Close Nginx dialog" onclick="window.closeModal('modal-nginx')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none shrink-0 cursor-pointer">&times;</button>
+        <button type="button" aria-label="Close Nginx dialog" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none shrink-0 cursor-pointer">&times;</button>
       </div>
 
       <!-- Status Pills Row -->
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4 text-xs">
         <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
           <span class="text-slate-400 font-medium">Nginx Service:</span>
-          <span id="nginx-status-badge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono font-bold">RUNNING</span>
+          <span id="nginx-status-badge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono font-bold">Checking…</span>
         </div>
         <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
-          <span class="text-slate-400 font-medium">Port 8090 Exposure:</span>
-          <span class="px-2 py-0.5 rounded bg-blue-500/20 text-blue-400 font-mono font-bold">HIDDEN (Local)</span>
+          <span class="text-slate-400 font-medium">Nginx UI:</span>
+          <span class="px-2 py-0.5 rounded bg-blue-500/20 text-blue-400 font-mono font-bold" id="nginx-ui-status">—</span>
         </div>
         <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
-          <span class="text-slate-400 font-medium">Certbot SSL:</span>
-          <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono font-bold">irtouk.uk Active</span>
+          <span class="text-slate-400 font-medium">Certificate:</span>
+          <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono font-bold" id="nginx-tls-status">—</span>
         </div>
       </div>
 
       <!-- Action Buttons -->
       <div class="flex flex-wrap items-center gap-2.5 mb-3">
-        <button type="button" id="btn-nginx-reload" onclick="window.nginxAction && window.nginxAction('reload')" aria-label="Test and reload Nginx configuration" class="min-touch px-4 py-2.5 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 cursor-pointer">
+        <button type="button" id="btn-nginx-reload" aria-label="Test and reload Nginx configuration" class="min-touch px-4 py-2.5 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 cursor-pointer">
           <span>✅ Test & Reload Nginx</span>
         </button>
-        <button type="button" id="btn-nginx-certbot" onclick="window.nginxAction && window.nginxAction('renew_ssl')" aria-label="Verify Certbot SSL Renewal" class="min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 cursor-pointer">
-          <span>🔒 Verify Certbot SSL Renewal</span>
+        <button type="button" id="btn-nginx-certbot" aria-label="List Certbot certificates" class="min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 cursor-pointer">
+          <span>🔒 List Certbot certificates</span>
         </button>
-        <button type="button" id="btn-nginx-refresh" onclick="window.loadNginxInfo && window.loadNginxInfo()" aria-label="Refresh Nginx Status" class="min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer">
+        <button type="button" id="btn-nginx-refresh" aria-label="Refresh Nginx Status" class="min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer">
           🔄 Refresh
         </button>
       </div>
@@ -900,16 +645,16 @@
       <!-- Nginx Site Config Editor -->
       <div class="space-y-2">
         <div class="flex items-center justify-between">
-          <label for="nginx-config-editor" class="text-xs font-semibold uppercase tracking-wider text-slate-400">Site Config (/etc/nginx/sites-available/default)</label>
-          <button type="button" id="btn-save-nginx-config" onclick="window.saveNginxConfig && window.saveNginxConfig()" aria-label="Save and Apply Nginx Config" class="min-touch px-4 py-2 min-h-[44px] bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer">
+          <label for="nginx-config-editor" class="text-xs font-semibold uppercase tracking-wider text-slate-400">Nginx configuration</label>
+          <button type="button" id="btn-save-nginx-config" aria-label="Save and Apply Nginx Config" class="min-touch px-4 py-2 min-h-[44px] bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer">
             💾 Save & Apply Config
           </button>
         </div>
-        <textarea id="nginx-config-editor" name="nginx_config" rows="10" style="font-size: 16px;" class="w-full p-3.5 bg-slate-900 border border-slate-700 rounded-xl text-sm font-mono text-emerald-300 focus:outline-none focus:border-blue-500" spellcheck="false"></textarea>
+        <textarea id="nginx-config-editor" name="nginx_config" rows="10" style="font-size: 16px; resize: none;" class="w-full p-3.5 bg-slate-900 border border-slate-700 rounded-xl text-sm font-mono text-emerald-300 focus:outline-none focus:border-blue-500" spellcheck="false"></textarea>
       </div>
 
       <div class="pt-4 mt-4 border-t border-slate-800 flex justify-end">
-        <button type="button" onclick="window.closeModal('modal-nginx')" class="modal-close min-touch w-full sm:w-auto px-5 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Close</button>
+        <button type="button" class="modal-close min-touch w-full sm:w-auto px-5 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Close</button>
       </div>
     </div>
   </div>
@@ -924,10 +669,10 @@
           </span>
           <span>Panel & Security Settings</span>
         </h3>
-        <button type="button" aria-label="Close settings dialog" onclick="window.closeModal('modal-settings')" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
+        <button type="button" aria-label="Close settings dialog" class="modal-close min-touch w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xl leading-none cursor-pointer">&times;</button>
       </div>
 
-      <form id="form-settings" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-3.5">
+      <form novalidate id="form-settings" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-3.5">
         <div>
           <label for="settings-current-password" class="block text-xs font-semibold text-slate-400">Current password to change administrator credentials</label>
           <input type="password" id="settings-current-password" autocomplete="current-password"
@@ -953,7 +698,7 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label for="settings-server-override" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Server Domain</label>
-            <input type="text" id="settings-server-override" name="server_override" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white font-mono" placeholder="irtouk.uk">
+            <input type="text" id="settings-server-override" name="server_override" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white font-mono" placeholder="Use configured server host">
           </div>
 
           <div>
@@ -961,7 +706,7 @@
             <input type="text" id="settings-panel-path" name="panel_path" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-900 border border-emerald-500/40 rounded-xl text-base text-emerald-400 font-mono" placeholder="/portal">
           </div>
         </div>
-        <p class="text-xs text-slate-400">Root <code class="text-slate-300 font-mono">https://irtouk.uk/</code> shows the Nginx Gateway & Login page; dashboard lives at your custom path (e.g. <code class="text-emerald-400 font-mono">/portal</code>).</p>
+        <p class="text-xs text-slate-400"><span id="settings-origin"></span></p>
 
         <!-- 3X-UI API Integration Section -->
         <div class="pt-3 border-t border-slate-800 space-y-2.5">
@@ -996,7 +741,7 @@
         </div>
 
         <div class="pt-3 border-t border-slate-800 flex justify-end gap-2.5">
-          <button type="button" onclick="window.closeModal('modal-settings')" class="modal-close min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-medium cursor-pointer">Cancel</button>
+          <button type="button" class="modal-close min-touch px-4 py-2.5 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs sm:text-sm font-medium cursor-pointer">Cancel</button>
           <button type="submit" id="btn-submit-settings" class="min-touch px-5 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-blue-600/30 transition cursor-pointer">
             Save Settings
           </button>

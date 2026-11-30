@@ -10,43 +10,19 @@ let toastTimer = null;
 // ==========================================
 // Theme Management (Light / Dark Mode)
 // ==========================================
-function initTheme() {
-  const savedTheme = localStorage.getItem('mieru_theme');
-  if (savedTheme === 'light') {
-    setTheme('light');
-  } else {
-    setTheme('dark');
-  }
-}
-
 function setTheme(theme) {
-  const html = document.documentElement;
-  const sunIcon = document.getElementById('theme-icon-sun');
-  const moonIcon = document.getElementById('theme-icon-moon');
-
-  if (theme === 'light') {
-    html.classList.remove('dark');
-    html.classList.add('light');
-    document.body.classList.remove('dark');
-    document.body.classList.add('light');
-    if (sunIcon) sunIcon.classList.add('hidden');
-    if (moonIcon) moonIcon.classList.remove('hidden');
-    localStorage.setItem('mieru_theme', 'light');
-  } else {
-    html.classList.remove('light');
-    html.classList.add('dark');
-    document.body.classList.remove('light');
-    document.body.classList.add('dark');
-    if (sunIcon) sunIcon.classList.remove('hidden');
-    if (moonIcon) moonIcon.classList.add('hidden');
-    localStorage.setItem('mieru_theme', 'dark');
-  }
+  const root = document.documentElement;
+  root.classList.toggle('light', theme === 'light');
+  root.classList.toggle('dark', theme === 'dark');
+  document.querySelectorAll('[data-theme-toggle]').forEach(button => {
+    button.textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+  });
 }
 
 function toggleTheme() {
-  const isLight = document.documentElement.classList.contains('light');
-  setTheme(isLight ? 'dark' : 'light');
-  showToast(isLight ? 'Switched to Dark Mode' : 'Switched to Light Mode', 'info');
+  const theme = document.documentElement.classList.contains('light') ? 'dark' : 'light';
+  setTheme(theme);
+  try { localStorage.setItem('mieru_theme', theme); } catch {}
 }
 
 // Early attach all window methods so onclick handlers never encounter undefined
@@ -222,6 +198,10 @@ async function checkAuth() {
   try {
     const data = await apiCall('/api/auth/me');
     if (data.authenticated) {
+      if (window.location.pathname === "/") {
+        window.location.replace(data.panel_path);
+        return;
+      }
       showDashboardView();
       refreshDashboard();
     } else {
@@ -233,7 +213,7 @@ async function checkAuth() {
 }
 
 function showLoginView() {
-  closeModal('modal-config');
+  document.querySelectorAll('.modal-overlay.active').forEach(modal => closeModal(modal.id));
   document.getElementById('login-view')?.classList.remove('hidden');
   document.getElementById('dashboard-view')?.classList.add('hidden');
 }
@@ -246,21 +226,35 @@ function showDashboardView() {
 // ==========================================
 // Modal Controllers (Guaranteed CSS + Inline)
 // ==========================================
+const modalTriggers = new WeakMap();
+
 function openModal(modalId) {
   const el = document.getElementById(modalId);
   if (!el) return;
+  if (!el.classList.contains('active')) modalTriggers.set(el, document.activeElement);
   el.classList.remove('hidden');
   el.classList.add('active');
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  const heading = el.querySelector('h2, h3');
+  if (heading) {
+    heading.id ||= modalId + '-heading';
+    el.setAttribute('aria-labelledby', heading.id);
+  }
   el.style.display = 'flex';
   el.style.opacity = '1';
   el.style.pointerEvents = 'auto';
+  el.querySelector('.modal-close')?.focus();
 }
 
 function closeModal(modalId) {
   if (modalId === 'modal-config') clearConfigModal();
   const el = document.getElementById(modalId);
-  if (!el) return;
+  if (!el?.classList.contains('active')) return;
   el.classList.remove('active');
+  el.removeAttribute('aria-modal');
+  modalTriggers.get(el)?.focus();
+  modalTriggers.delete(el);
   el.style.opacity = '0';
   el.style.pointerEvents = 'none';
   setTimeout(() => {
@@ -280,49 +274,52 @@ async function refreshDashboard() {
   await Promise.all([loadStatus(), loadUsers()]);
 }
 
+let statusRequest = false;
+
+function statusText(id, value) {
+  document.getElementById(id).textContent = value;
+}
+
 async function loadStatus() {
+  if (statusRequest) return;
+  statusRequest = true;
+  const cards = [...document.querySelectorAll('[data-service]')];
   try {
     const data = await apiCall('/api/status');
-    const isRunning = data.status === 'RUNNING';
-    const statusLabel = isRunning ? 'RUNNING' : (data.status || 'STOPPED');
-
-    ['status-text', 'status-text-mobile'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.textContent = statusLabel;
-        el.className = isRunning ? 'text-emerald-400 font-mono' : 'text-red-400 font-mono';
-      }
+    document.querySelectorAll('[data-server-host]').forEach(element => {
+      element.textContent = data.server_ip;
     });
-
-    ['status-dot', 'status-dot-mobile'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.className = isRunning ? 'pulse-green' : 'pulse-red';
-      }
-    });
-
-    const serverHost = data.server_ip || 'irtouk.uk';
-    const ipEl = document.getElementById('stat-server-ip');
-    if (ipEl) ipEl.textContent = serverHost;
-
-    const usersEl = document.getElementById('stat-total-users');
-    if (usersEl) usersEl.textContent = data.total_users || 0;
-
-    const connsEl = document.getElementById('stat-active-conns');
-    if (connsEl) connsEl.textContent = data.active_connections || 0;
-
-    const mtuEl = document.getElementById('stat-mtu');
-    if (mtuEl) mtuEl.textContent = `MTU ${data.mtu || 1400} • ${data.logging_level || 'INFO'}`;
-
-    const downFormatted = formatBytes(data.download_bytes || 0);
-    const upFormatted = formatBytes(data.upload_bytes || 0);
-    const totalBytes = (data.download_bytes || 0) + (data.upload_bytes || 0);
-    const totalEl = document.getElementById('stat-total-traffic');
-    if (totalEl) totalEl.textContent = formatBytes(totalBytes);
-    const splitEl = document.getElementById('stat-traffic-split');
-    if (splitEl) splitEl.textContent = `↓ ${downFormatted}  ↑ ${upFormatted}`;
-  } catch (err) {
-    console.error('Failed to load status:', err);
+    const bindings = data.port_bindings.map(port => (port.portRange || port.port) + '/' + port.protocol);
+    let running = 0;
+    for (const card of cards) {
+      const service = data.services[card.dataset.service];
+      const active = service.status === 'RUNNING';
+      running += Number(active);
+      card.dataset.state = active ? 'running' : 'offline';
+      card.querySelector('.service-state').textContent = active ? 'Running' :
+        (service.status.split(' / ')[0] || 'Unknown').toLowerCase();
+      card.querySelector('small').textContent = [
+        service.version,
+        card.dataset.service === 'mieru' ? bindings.join(', ') : service.ports?.join(', '),
+      ].filter(Boolean).join(' \u00b7 ');
+    }
+    statusText('status-summary', running + ' of ' + cards.length + ' services running');
+    statusText('stat-ports', data.public_origin);
+    statusText('stat-total-users', data.total_users);
+    statusText('stat-active-conns', data.active_connections ?? '\u2014');
+    statusText('stat-mtu', [data.mtu ? 'MTU ' + data.mtu : '', data.logging_level].filter(Boolean).join(' \u00b7 '));
+    const down = data.download_bytes;
+    const up = data.upload_bytes;
+    statusText('stat-total-traffic', down == null || up == null ? '\u2014' : formatBytes(down + up));
+    statusText('stat-traffic-split', down == null || up == null ? '' : '↓ ' + formatBytes(down) + ' \u00b7 ↑ ' + formatBytes(up));
+  } catch {
+    statusText('status-summary', 'Could not refresh service status. Retrying shortly.');
+    for (const card of cards) {
+      card.dataset.state = 'unknown';
+      card.querySelector('.service-state').textContent = 'Unavailable';
+    }
+  } finally {
+    statusRequest = false;
   }
 }
 
@@ -417,6 +414,10 @@ async function loadUsers() {
     currentUserList = data.users || [];
     updateUsersView();
   } catch (err) {
+    if (!currentUserList.length) {
+      statusText('users-state', 'Could not load users');
+      statusText('users-state-hint', 'Refresh the page to retry.');
+    }
     showToast('Failed to load users: ' + err.message, 'error');
   }
 }
@@ -432,7 +433,9 @@ function renderUsers(users) {
   if (mobileList) mobileList.innerHTML = '';
 
   if (!users || users.length === 0) {
-    emptyPlaceholder?.classList.remove('hidden');
+    statusText('users-state', currentSearchQuery ? 'No matching users' : 'No users yet');
+    statusText('users-state-hint', currentSearchQuery ? 'Try a different search.' : 'Add a user to create a private subscription.');
+    emptyPlaceholder.classList.remove('hidden');
     return;
   } else {
     emptyPlaceholder?.classList.add('hidden');
@@ -538,7 +541,8 @@ async function handleUserActionClick(e) {
 
   if (action === 'config') {
     closeAllUserMenus();
-    openConfigModal(username);
+    openConfigModal(username, selectedServiceTab);
+    selectedServiceTab = 'sub';
   } else if (action === 'edit-pwd') {
     closeAllUserMenus();
     openEditPasswordModal(username);
@@ -588,6 +592,7 @@ async function openSettingsModal() {
     document.getElementById('settings-admin-password').value = '';
     document.getElementById('settings-current-password').value = '';
     document.getElementById('settings-server-override').value = res.server_host_override || '';
+    document.getElementById('settings-origin').textContent = 'Panel origin \u00b7 ' + res.public_origin;
     const pathEl = document.getElementById('settings-panel-path');
     if (pathEl) pathEl.value = res.panel_path || '/portal';
     const tokenInput = document.getElementById('settings-api-token');
@@ -616,10 +621,10 @@ async function logoutPanel() {
   try {
     await apiCall('/api/auth/logout', 'POST', {});
   } catch (err) {
-    // ignore
+    showToast('Could not sign out: ' + err.message, 'error');
+    return;
   }
-  showLoginView();
-  showToast('Signed out safely', 'info');
+  window.location.replace('/');
 }
 
 // ==========================================
@@ -633,20 +638,23 @@ async function openNginxModal() {
 async function loadNginxInfo() {
   const editor = document.getElementById('nginx-config-editor');
   const badge = document.getElementById('nginx-status-badge');
-  const outBox = document.getElementById('nginx-action-output');
-  if (outBox) outBox.classList.add('hidden');
-
   try {
     const res = await apiCall('/api/nginx/info');
     if (badge) {
-      badge.textContent = res.nginx_status || 'RUNNING';
+      badge.textContent = res.nginx_status;
       badge.className = res.nginx_status === 'RUNNING'
         ? 'px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono font-bold'
         : 'px-2 py-0.5 rounded bg-red-500/20 text-red-400 font-mono font-bold';
     }
-    if (editor && res.site_config) {
-      editor.value = res.site_config;
-    }
+    editor.value = res.config_content;
+    editor.readOnly = !res.can_edit;
+    document.getElementById('btn-save-nginx-config').disabled = !res.can_edit;
+    document.getElementById('btn-nginx-reload').disabled = res.nginx_status !== 'RUNNING';
+    document.getElementById('btn-nginx-certbot').disabled = !res.certbot_version;
+    statusText('nginx-ui-status', res.nginx_ui_status);
+    const tlsStatus = document.getElementById('nginx-tls-status');
+    tlsStatus.textContent = res.ssl_info ? 'Configured' : 'Unavailable';
+    tlsStatus.title = res.ssl_info || '';
   } catch (err) {
     showToast('Failed to load Nginx info: ' + err.message, 'error');
   }
@@ -658,7 +666,7 @@ async function saveNginxConfig() {
   if (!editor) return;
 
   try {
-    const res = await apiCall('/api/nginx/save', 'POST', { site_config: editor.value });
+    const res = await apiCall('/api/nginx/save', 'POST', { config_content: editor.value });
     showToast(res.message || 'Nginx config saved and reloaded!', 'success');
     if (outBox) {
       outBox.textContent = res.message;
@@ -683,7 +691,7 @@ async function nginxAction(action) {
     const res = await apiCall('/api/nginx/action', 'POST', { action });
     showToast('Nginx action completed!', 'success');
     if (outBox) {
-      outBox.textContent = res.output || 'Success (OK)';
+      outBox.textContent = res.output || res.message;
     }
     await loadNginxInfo();
   } catch (err) {
@@ -725,8 +733,10 @@ function clearConfigModal() {
   for (const id of contentIds) document.getElementById(id)?.replaceChildren();
   const link = document.getElementById('config-sub-link');
   if (link) link.value = '';
-  for (const id of ['btn-open-sub-web', 'btn-download-smtp-zip']) {
-    document.getElementById(id)?.removeAttribute('href');
+  for (const id of ['btn-open-sub-web', 'btn-download-smtp-zip', 'btn-open-wa-link']) {
+    const link = document.getElementById(id);
+    link.hidden = true;
+    link.removeAttribute('href');
   }
   for (const id of ['btn-copy-sub-link', 'btn-revoke-subscription']) {
     const button = document.getElementById(id);
@@ -756,7 +766,7 @@ async function openConfigModal(username, initialTab = 'sub') {
       const btnOpenSubWeb = document.getElementById('btn-open-sub-web');
       if (btnOpenSubWeb) {
         btnOpenSubWeb.hidden = !currentConfig.subscription.url;
-        btnOpenSubWeb.href = currentConfig.subscription.url || '#';
+        if (!btnOpenSubWeb.hidden) btnOpenSubWeb.href = currentConfig.subscription.url;
       }
       document.getElementById('btn-copy-sub-link').disabled = !currentConfig.subscription.url;
       document.getElementById('btn-revoke-subscription').disabled = !currentConfig.subscription.url;
@@ -784,9 +794,12 @@ async function openConfigModal(username, initialTab = 'sub') {
       const waLinkEl = document.getElementById('config-wa-link');
       if (waLinkEl) waLinkEl.textContent = wa.wa_link || '';
       const waHostEl = document.getElementById('wa-host-display');
-      if (waHostEl) waHostEl.textContent = wa.host || 'irtouk.uk';
+      if (waHostEl) waHostEl.textContent = wa.host || '\u2014';
       const btnOpenWa = document.getElementById('btn-open-wa-link');
-      if (btnOpenWa) btnOpenWa.href = wa.wa_link || '#';
+      if (wa.wa_link) {
+        btnOpenWa.href = wa.wa_link;
+        btnOpenWa.hidden = false;
+      }
 
       const waQrContainer = document.getElementById('wa-qr-container');
       if (waQrContainer && wa.wa_link && typeof QRCode !== 'undefined') {
@@ -806,7 +819,7 @@ async function openConfigModal(username, initialTab = 'sub') {
     if (currentConfig.http_injector) {
       const h = currentConfig.http_injector;
       const hostEl = document.getElementById('tunnel-host-display');
-      if (hostEl) hostEl.textContent = h.host || 'irtouk.uk';
+      if (hostEl) hostEl.textContent = h.host || '\u2014';
       const userEl = document.getElementById('tunnel-user-display');
       if (userEl) userEl.textContent = h.username || username;
       const passEl = document.getElementById('tunnel-pass-display');
@@ -836,7 +849,10 @@ async function openConfigModal(username, initialTab = 'sub') {
       const smtpYaml = document.getElementById('config-smtp-yaml');
       if (smtpYaml) smtpYaml.textContent = currentConfig.smtp_tunnel.client_yaml || '';
       const downloadZip = document.getElementById('btn-download-smtp-zip');
-      if (downloadZip) downloadZip.href = currentConfig.smtp_tunnel.download_url || '#';
+      if (currentConfig.smtp_tunnel.download_url) {
+        downloadZip.href = currentConfig.smtp_tunnel.download_url;
+        downloadZip.hidden = false;
+      }
     }
 
   } catch (err) {
@@ -916,47 +932,28 @@ async function loadLogs() {
 
 function openDnsModal() {
   openModal('modal-dns');
-  runDnsTest();
 }
 
 async function runDnsTest() {
-  const resultBox = document.getElementById('dns-test-result');
-  const btn = document.getElementById('btn-run-dns-test');
-  if (btn) btn.disabled = true;
-  if (resultBox) {
-    resultBox.classList.remove('hidden');
-    resultBox.innerHTML = '<span class="animate-spin inline-block mr-1">⏳</span> Probing DNS-over-TLS, DoH & Client IP Leak protection...';
-  }
-
+  const button = document.getElementById('btn-run-dns-test');
+  button.disabled = true;
+  statusText('dns-test-result', 'Checking the server resolver...');
   try {
-    const res = await apiCall('/api/dns/test');
-    if (resultBox) {
-      resultBox.innerHTML = `
-        <div class="space-y-1">
-          <div class="flex items-center justify-between text-white font-bold flex-wrap gap-1">
-            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-400"></span> Live Probe Result:</span>
-            <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono text-[11px]">${escapeHtml(res.leak_status)} (0% DNS / 0% IP LEAK)</span>
-          </div>
-          <div class="text-[11px] text-slate-300">&bull; Target Query: <span class="text-cyan-300 font-mono">${escapeHtml(res.test_query)}</span></div>
-          <div class="text-[11px] text-slate-300">&bull; Transport Encryption: <span class="text-emerald-400 font-bold">${res.encrypted_transport ? 'YES (Hardware TLS Authenticated)' : 'Verified'}</span></div>
-          <div class="text-[11px] text-slate-300">&bull; Client IP Leak Protection: <span class="text-emerald-400 font-bold">ACTIVE (No X-Forwarded-For / Direct NAT)</span></div>
-          <div class="text-[10px] text-slate-400 mt-1 italic">${escapeHtml(res.test_info)}</div>
-        </div>
-      `;
-    }
-  } catch (err) {
-    if (resultBox) {
-      resultBox.innerHTML = `<span class="text-red-400">DNS Probe Error: ${escapeHtml(err.message)}</span>`;
-    }
+    const result = await apiCall('/api/dns/test');
+    const encrypted = result.encrypted_transport === true ? 'Encrypted transport reported.' :
+      result.encrypted_transport === false ? 'Unencrypted transport reported.' : 'Transport encryption unavailable.';
+    statusText('dns-test-result', result.resolved
+      ? 'Resolved ' + result.test_query + '. ' + encrypted
+      : 'The server could not resolve ' + result.test_query + '.');
+  } catch (error) {
+    statusText('dns-test-result', error.message);
   } finally {
-    if (btn) btn.disabled = false;
+    button.disabled = false;
   }
 }
 
-window.openDnsModal = openDnsModal;
-window.runDnsTest = runDnsTest;
+let selectedServiceTab = 'sub';
 
-// ==========================================
 // Initialize All Event Listeners on DOM Ready
 // ==========================================
 document.addEventListener('DOMContentLoaded', () => {
@@ -965,12 +962,13 @@ document.addEventListener('DOMContentLoaded', () => {
       window.history.replaceState({}, document.title, window.location.pathname);
     } catch (_) {}
   }
-  initTheme();
+  setTheme(document.documentElement.classList.contains("light") ? "light" : "dark");
   checkAuth();
 
   // Delegated User Table & Mobile Card clicks
   document.getElementById('users-table-body')?.addEventListener('click', handleUserActionClick);
   document.getElementById('users-mobile-list')?.addEventListener('click', handleUserActionClick);
+  document.getElementById('users-cards-grid')?.addEventListener('click', handleUserActionClick);
 
   // Direct Event Listeners for Toolbar and Action Buttons
   document.getElementById('btn-add-user')?.addEventListener('click', openAddUserModal);
@@ -980,17 +978,26 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-logout')?.addEventListener('click', logoutPanel);
   document.getElementById('btn-nginx-ui')?.addEventListener('click', openNginxModal);
   document.getElementById('btn-dns-shield')?.addEventListener('click', openDnsModal);
-  document.getElementById('theme-toggle')?.addEventListener('click', toggleTheme);
+  document.querySelectorAll('[data-theme-toggle]').forEach(button => button.addEventListener('click', toggleTheme));
+  document.getElementById('btn-run-dns-test').addEventListener('click', runDnsTest);
+  document.getElementById('btn-nginx-refresh').addEventListener('click', loadNginxInfo);
+  document.getElementById('btn-nginx-reload').addEventListener('click', () => nginxAction('reload'));
+  document.getElementById('btn-nginx-certbot').addEventListener('click', () => nginxAction('certbot_check'));
+  document.getElementById('btn-save-nginx-config').addEventListener('click', saveNginxConfig);
 
   // Interactive Service Cards (Mieru, Sing-box, WhatsApp, SSH, SMTP)
   document.querySelectorAll('[data-service-tab]').forEach(card => {
     card.addEventListener('click', () => {
       const targetTab = card.getAttribute('data-service-tab') || 'sub';
-      if (currentUserList.length > 0) {
+      if (currentUserList.length === 1) {
         openConfigModal(currentUserList[0].name, targetTab);
-      } else {
-        showToast('Add a user first to view service connection links', 'info');
+      } else if (!currentUserList.length) {
+        showToast('Add a user to view connection settings.', 'info');
         openAddUserModal();
+      } else {
+        selectedServiceTab = targetTab;
+        document.getElementById('user-search').focus();
+        showToast('Choose Share on a user to open these settings.', 'info');
       }
     });
   });
@@ -1005,6 +1012,40 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('user-sort')?.addEventListener('change', (e) => {
     currentSortOrder = e.target.value;
     updateUsersView();
+  });
+
+  document.addEventListener('keydown', event => {
+    const modal = [...document.querySelectorAll('.modal-overlay.active')].at(-1);
+    if (!modal) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeModal(modal.id);
+    } else if (event.key === 'Tab') {
+      const controls = [...modal.querySelectorAll('button, input, select, textarea, a[href]')]
+        .filter(control => !control.disabled && control.getClientRects().length);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+  });
+
+  document.addEventListener('submit', event => {
+    const invalid = event.target.querySelector(':invalid');
+    if (!invalid) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    invalid.setAttribute('aria-invalid', 'true');
+    invalid.focus();
+    showToast(invalid.validationMessage, 'error');
+  }, true);
+  document.addEventListener('input', event => {
+    if (event.target.validity?.valid) event.target.removeAttribute('aria-invalid');
   });
 
   // Modal Close Buttons & Backdrop Click
@@ -1325,12 +1366,8 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.innerHTML = '<span class="animate-spin">⏳</span> Authenticating...';
 
     try {
-      await apiCall('/api/auth/login', 'POST', { username, password });
-      if (window.location.search) {
-        try { window.history.replaceState({}, document.title, window.location.pathname); } catch (_) {}
-      }
-      showDashboardView();
-      await refreshDashboard();
+      const result = await apiCall('/api/auth/login', 'POST', { username, password });
+      window.location.replace(result.panel_path);
     } catch (err) {
       errText.textContent = err.message || 'Login failed';
       errBox.classList.remove('hidden');

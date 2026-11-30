@@ -200,6 +200,29 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/auth/login", payload, **headers)[0], 401)
         self.assertEqual(self.request("POST", "/api/auth/login", payload)[0], 429)
 
+    def test_singbox_disables_authenticated_listeners_without_users(self):
+        app.save_users_meta({"sample_user": {"deletion_pending": True}})
+        config_path = self.store.with_name("sing-box.json")
+        with (
+            patch.object(app.SingBoxManager, "CONFIG_PATH", config_path),
+            patch("app.subprocess.run"),
+        ):
+            app.SingBoxManager.sync_all_users()
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["inbounds"], [])
+
+    def test_server_identity_uses_configured_origin_and_rejects_untrusted_host(self):
+        app.CONFIG.update(public_origin="https://panel.example.test:8443", server_host_override="")
+        self.assertEqual(app.get_server_ip(), "panel.example.test")
+        self.assertEqual(app.public_origin(), "https://panel.example.test:8443")
+        code, _, _ = self.request("POST", "/api/auth/login", {
+            "username": "admin", "password": self.admin_password,
+        }, Host="spoofed.example.test", Origin="https://spoofed.example.test")
+        self.assertEqual(code, 403)
+        app.CONFIG["server_host_override"] = "2001:db8::1"
+        self.assertEqual(app.get_server_ip(), "2001:db8::1")
+        app.CONFIG["public_origin"] = ""
+        self.assertEqual(app.public_origin(), "https://[2001:db8::1]")
+
 
 class SmtpTlsTests(unittest.TestCase):
     def test_tls_verification_uses_system_trust_and_rejects_missing_explicit_ca(self):

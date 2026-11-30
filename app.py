@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
 Mieru & Multi-Tunnel Web UI - Unified Management Panel
-Domain: irtouk.uk (Let's Encrypt SSL)
 Services:
 1. Mieru Proxy (mita) - Ports 9000-9010 (TCP & UDP)
 2. sshuttle VPN - Ports 22, 2222 (TCP)
@@ -69,7 +68,9 @@ DEFAULT_CONFIG = {
     "admin_password_hash": "",
     "admin_salt": "",
     "api_token": "",
-    "server_host_override": "irtouk.uk",
+    "server_host_override": "",
+    "tls_certificate": "",
+    "tls_key": "",
     "panel_path": "/portal",
     "session_timeout_days": 7,
     "public_origin": "",
@@ -244,12 +245,50 @@ def parse_byte_size(s: str) -> int:
 CONFIG = load_config()
 
 
+def url_host(host):
+    return "[" + host + "]" if ":" in host else host
+
+
 def public_origin():
-    return CONFIG.get("public_origin") or (
-        "http://localhost:" + str(CONFIG["port"])
-        if CONFIG["host"] in ("localhost", "127.0.0.1") and get_server_ip() in ("localhost", "127.0.0.1")
-        else "https://" + get_server_ip()
-    )
+    if CONFIG.get("public_origin"):
+        return CONFIG["public_origin"]
+    host = get_server_ip()
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return f"http://{url_host(host)}:{CONFIG['port']}"
+    return "https://" + url_host(host)
+
+
+def run_diagnostic(*args, timeout=4):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def unit_running(name):
+    result = run_diagnostic("systemctl", "show", "--property=ActiveState,NetworkNamespacePath,PrivateNetwork", name)
+    if result is None or result.returncode != 0:
+        return False
+    properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if properties.get("ActiveState") != "active":
+        return False
+    namespace = properties.get("NetworkNamespacePath")
+    if not namespace:
+        return properties.get("PrivateNetwork") != "yes"
+    try:
+        return os.path.samefile(namespace, "/proc/self/ns/net")
+    except OSError:
+        return False
+
+
+def status_label(active):
+    return "RUNNING" if active else "STOPPED"
+
+
+def tls_files():
+    cert, key = CONFIG["tls_certificate"], CONFIG["tls_key"]
+    return (cert, key) if cert and key and os.path.isfile(cert) and os.path.isfile(key) else None
+
 
 # ---------------------------------------------------------
 # Mita CLI Manager (Service 1: Mieru)
@@ -384,16 +423,12 @@ class MitaCLI:
 # ---------------------------------------------------------
 
 class SshuttleManager:
-    @staticmethod
-    def get_status() -> str:
-        try:
-            res = subprocess.run(["systemctl", "is-active", "ssh.socket"], capture_output=True, text=True, timeout=3)
-            if res.stdout.strip() == "active":
-                return "RUNNING"
-            res2 = subprocess.run(["systemctl", "is-active", "ssh"], capture_output=True, text=True, timeout=3)
-            return "RUNNING" if res2.stdout.strip() == "active" else "STOPPED"
-        except Exception:
-            return "UNKNOWN"
+    SERVICE_NAME = os.environ.get("SMARTIWAY_SSH_UNIT", "ssh")
+
+    @classmethod
+    def get_status(cls):
+        return status_label(unit_running(cls.SERVICE_NAME) or
+                            (cls.SERVICE_NAME == "ssh" and unit_running("ssh.socket")))
 
     @staticmethod
     def existing_account(username):
@@ -439,12 +474,9 @@ class SmtpTunnelManager:
     USERS_PATH = "/etc/smtp-tunnel/users.yaml"
 
     @classmethod
-    def get_status(cls) -> str:
-        try:
-            res = subprocess.run(["systemctl", "is-active", "smtp-tunnel"], capture_output=True, text=True, timeout=3)
-            return "RUNNING" if res.stdout.strip() == "active" else "STOPPED"
-        except Exception:
-            return "STOPPED / OFFLINE"
+    def get_status(cls):
+        return status_label(unit_running('smtp-tunnel'))
+
 
     @classmethod
     def load_users(cls) -> dict:
@@ -491,7 +523,7 @@ class SmtpTunnelManager:
             z.writestr("requirements.txt", "cryptography>=41.0.0\npyyaml>=6.0\n")
             
             start_sh = """#!/bin/bash
-echo "[*] Setting up SMTP Tunnel Client for irtouk.uk..."
+echo "[*] Setting up SMTP Tunnel Client..."
 pip3 install -q -r requirements.txt 2>/dev/null || pip install -q -r requirements.txt
 echo "[*] Starting SMTP Tunnel Proxy on SOCKS5 127.0.0.1:1080..."
 python3 client.py -c config.yaml
@@ -511,7 +543,7 @@ pause
 =============================
 User: {username}
 Server: {server_host}:587
-TLS Certificate: Signed by Let's Encrypt (Trusted automatically)
+TLS: The client verifies the server certificate using its trust store or a configured CA file.
 Local SOCKS5 Proxy: 127.0.0.1:1080
 
 Quick Start:
@@ -540,13 +572,9 @@ class SingBoxManager:
     SERVICE_NAME = "sing-box"
 
     @classmethod
-    def get_status(cls) -> str:
-        try:
-            res = subprocess.run(["systemctl", "is-active", cls.SERVICE_NAME],
-                                 capture_output=True, text=True, timeout=3)
-            return "RUNNING" if res.stdout.strip() == "active" else "STOPPED"
-        except Exception:
-            return "UNKNOWN"
+    def get_status(cls):
+        return status_label(unit_running(cls.SERVICE_NAME))
+
 
     @classmethod
     def sync_all_users(cls):
@@ -628,7 +656,7 @@ class SingBoxManager:
             }
         ]
 
-        if os.path.exists("/etc/ssl/certs/irtouk.uk.crt") and os.path.exists("/etc/ssl/private/irtouk.uk.key"):
+        if tls := tls_files():
             inbounds_list.append({
                 "type": "http",
                 "tag": "https-proxy-in",
@@ -637,9 +665,9 @@ class SingBoxManager:
                 "users": http_users,
                 "tls": {
                     "enabled": True,
-                    "server_name": "irtouk.uk",
-                    "certificate_path": "/etc/ssl/certs/irtouk.uk.crt",
-                    "key_path": "/etc/ssl/private/irtouk.uk.key"
+                    "server_name": get_server_ip(),
+                    "certificate_path": tls[0],
+                    "key_path": tls[1]
                 }
             })
 
@@ -665,7 +693,7 @@ class SingBoxManager:
                 ],
                 "strategy": "prefer_ipv4"
             },
-            "inbounds": inbounds_list,
+            "inbounds": inbounds_list if vless_users else [],
             "outbounds": [
                 {
                     "type": "direct",
@@ -707,13 +735,8 @@ class WhatsAppProxyManager:
     SERVICE_NAME = "whatsapp-proxy"
 
     @classmethod
-    def get_status(cls) -> str:
-        try:
-            res = subprocess.run(["systemctl", "is-active", cls.SERVICE_NAME],
-                                 capture_output=True, text=True, timeout=3)
-            return "RUNNING" if res.stdout.strip() == "active" else "STOPPED"
-        except Exception:
-            return "STOPPED"
+    def get_status(cls):
+        return status_label(unit_running(cls.SERVICE_NAME))
 
 
 # ---------------------------------------------------------
@@ -721,26 +744,19 @@ class WhatsAppProxyManager:
 # ---------------------------------------------------------
 
 class NginxManager:
-    CONFIG_PATH = "/etc/nginx/sites-available/default"
+    CONFIG_PATH = os.environ.get("SMARTIWAY_NGINX_CONFIG", "/etc/nginx/sites-available/default")
+    SERVICE_NAME = os.environ.get("SMARTIWAY_NGINX_UNIT", "nginx")
 
     @classmethod
     def get_info(cls) -> dict:
-        nginx_active = subprocess.run(["systemctl", "is-active", "nginx"], capture_output=True, text=True).stdout.strip() == "active"
-        nginx_ui_active = subprocess.run(["systemctl", "is-active", "nginx-ui"], capture_output=True, text=True).stdout.strip() == "active"
-        nginx_ver = subprocess.run(["nginx", "-v"], capture_output=True, text=True).stderr.strip() or "nginx/1.24.0"
-        certbot_ver = subprocess.run(["certbot", "--version"], capture_output=True, text=True).stdout.strip() or subprocess.run(["certbot", "--version"], capture_output=True, text=True).stderr.strip() or "certbot 2.9.0"
-        
-        ssl_info = "Let's Encrypt TLS Active (/etc/ssl/certs/irtouk.uk.crt)"
-        if os.path.exists("/etc/ssl/certs/irtouk.uk.crt"):
-            try:
-                out = subprocess.run(
-                    ["openssl", "x509", "-in", "/etc/ssl/certs/irtouk.uk.crt", "-noout", "-subject", "-issuer", "-dates"],
-                    capture_output=True, text=True, timeout=3
-                ).stdout.strip()
-                if out:
-                    ssl_info = out
-            except Exception:
-                pass
+        nginx_active = unit_running(cls.SERVICE_NAME)
+        nginx_ui_active = unit_running("nginx-ui")
+        executable = run_diagnostic("nginx", "-v")
+        certbot = run_diagnostic("certbot", "--version")
+        certificate = tls_files()
+        inspect = run_diagnostic("openssl", "x509", "-in", certificate[0], "-noout",
+                                 "-subject", "-issuer", "-dates") if certificate else None
+        ssl_info = inspect.stdout.strip() if inspect is not None and inspect.returncode == 0 else None
 
         cfg_text = ""
         if os.path.exists(cls.CONFIG_PATH):
@@ -759,40 +775,41 @@ class NginxManager:
 
         return {
             "nginx_status": "RUNNING" if nginx_active else "STOPPED",
-            "nginx_version": nginx_ver,
+            "nginx_version": (executable.stderr or executable.stdout).strip() if executable else None,
             "nginx_ui_status": "RUNNING (127.0.0.1:8090 • Hidden Publicly)" if nginx_ui_active else "STOPPED",
-            "certbot_version": certbot_ver,
+            "certbot_version": (certbot.stdout or certbot.stderr).strip() if certbot else None,
             "ssl_info": ssl_info,
             "config_path": cls.CONFIG_PATH,
             "config_content": cfg_text,
+            "can_edit": os.path.isfile(cls.CONFIG_PATH) and os.access(cls.CONFIG_PATH, os.W_OK),
             "error_logs": err_logs,
             "panel_path": get_panel_path()
         }
 
     @classmethod
+    def check_config(cls):
+        command = ["nginx", "-t"]
+        if os.environ.get("SMARTIWAY_NGINX_CONFIG"):
+            command += ["-c", cls.CONFIG_PATH]
+        return run_diagnostic(*command, timeout=5)
+
+    @classmethod
     def save_config(cls, new_content: str) -> tuple[bool, str]:
-        if not new_content or "server" not in new_content:
-            return False, "Invalid Nginx configuration content"
-        backup = ""
-        if os.path.exists(cls.CONFIG_PATH):
-            with open(cls.CONFIG_PATH, "r", encoding="utf-8") as f:
-                backup = f.read()
+        if not isinstance(new_content, str) or not new_content.strip():
+            return False, "Enter a valid Nginx configuration."
         try:
-            with open(cls.CONFIG_PATH, "w", encoding="utf-8") as f:
-                f.write(new_content)
-            chk = subprocess.run(["nginx", "-t"], capture_output=True, text=True, timeout=5)
-            if chk.returncode != 0:
-                if backup:
-                    with open(cls.CONFIG_PATH, "w", encoding="utf-8") as f:
-                        f.write(backup)
-                return False, f"nginx -t failed (rolled back): {chk.stderr.strip() or chk.stdout.strip()}"
-            subprocess.run(["systemctl", "reload", "nginx"], check=True, timeout=5)
-            return True, "Nginx configuration verified (nginx -t OK) and reloaded!"
-        except Exception as e:
-            if backup:
-                with open(cls.CONFIG_PATH, "w", encoding="utf-8") as f:
-                    f.write(backup)
-            return False, str(e)
+            with open(cls.CONFIG_PATH, "rb") as stream:
+                backup = stream.read()
+            atomic_write(cls.CONFIG_PATH, new_content.encode(), preserve_owner=True)
+        except OSError:
+            return False, "Nginx configuration is not writable by the panel."
+        check = cls.check_config()
+        if check is not None and check.returncode == 0:
+            result = run_diagnostic("systemctl", "reload", cls.SERVICE_NAME, timeout=5)
+            if result is not None and result.returncode == 0:
+                return True, "Nginx configuration saved and reloaded."
+        atomic_write(cls.CONFIG_PATH, backup, preserve_owner=True)
+        return False, "Nginx could not load the configuration. The previous version was restored."
 
 
 # ---------------------------------------------------------
@@ -900,10 +917,27 @@ def destroy_session(token: str):
             del SESSIONS[token]
 
 def get_server_ip() -> str:
-    override = CONFIG.get("server_host_override")
+    override = (CONFIG.get("server_host_override") or "").strip()
     if override:
-        return override.strip()
-    return "irtouk.uk"
+        return override
+    if CONFIG.get("public_origin"):
+        return urllib.parse.urlsplit(CONFIG["public_origin"]).hostname or "localhost"
+    bind = CONFIG["host"]
+    return "localhost" if bind in ("", "0.0.0.0", "::") else bind
+
+
+def valid_server_host(host):
+    if not isinstance(host, str) or not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return "%" not in host
+    except ValueError:
+        return len(host) <= 253 and all(
+            re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+            for label in host.rstrip(".").split(".")
+        )
+
 
 def get_panel_path() -> str:
     return (CONFIG.get("panel_path") or "/portal").rstrip("/")
@@ -913,9 +947,9 @@ def validate_runtime_config():
     origin = urllib.parse.urlsplit(public_origin())
     if (origin.scheme not in ("https", "http") or not origin.hostname or origin.username is not None
             or origin.path or origin.query or origin.fragment
-            or (origin.scheme == "http" and origin.hostname not in ("localhost", "127.0.0.1"))):
+            or (origin.scheme == "http" and origin.hostname not in ("localhost", "127.0.0.1", "::1"))):
         raise ValueError("public_origin must be an HTTPS origin or local loopback HTTP origin.")
-    if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", get_server_ip()):
+    if not valid_server_host(get_server_ip()):
         raise ValueError("Invalid server_host_override.")
     if not valid_panel_path(get_panel_path()):
         raise ValueError("Invalid panel_path.")
@@ -1190,132 +1224,6 @@ rules:
 
 
 # ---------------------------------------------------------
-# Root Domain Nginx & Gateway Login Page (https://irtouk.uk/)
-# ---------------------------------------------------------
-
-def render_nginx_gateway_page(server_host: str) -> str:
-    server_host = html.escape(server_host)
-    return f"""<!DOCTYPE html>
-<html lang="en" class="dark">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#020617">
-  <meta name="referrer" content="no-referrer">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23059669'/%3E%3Ctext x='32' y='45' font-size='34' font-family='sans-serif' font-weight='bold' fill='%23ffffff' text-anchor='middle'%3EN%3C/text%3E%3C/svg%3E">
-  <title>Welcome to nginx! &bull; {server_host}</title>
-  <link rel="stylesheet" href="/panel.css">
-  <style>
-    body {{
-      background: radial-gradient(circle at top, #0f172a 0%, #020617 100%);
-      color: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      min-height: 100vh;
-      min-height: 100dvh;
-    }}
-    .nginx-card {{
-      background: rgba(15, 23, 42, 0.88);
-      backdrop-filter: blur(14px);
-      border: 1px solid rgba(148, 163, 184, 0.16);
-      box-shadow: 0 20px 45px -15px rgba(0, 0, 0, 0.7);
-    }}
-    input, select, button {{
-      touch-action: manipulation;
-    }}
-  </style>
-</head>
-<body class="min-h-screen min-h-[100dvh] flex flex-col justify-between p-4 sm:p-8">
-  <div class="max-w-4xl mx-auto w-full pt-4 flex items-center justify-between border-b border-slate-800/80 pb-4">
-    <div class="flex items-center gap-3">
-      <div class="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold font-mono text-lg shrink-0">N</div>
-      <div>
-        <div class="font-bold text-white text-sm sm:text-base tracking-tight">nginx/1.24.0 (Ubuntu) &bull; {server_host}</div>
-        <div class="text-xs text-slate-400">Reverse Proxy &bull; Certbot Let's Encrypt TLS 1.3 Active</div>
-      </div>
-    </div>
-    <span class="px-3 py-1 rounded-full text-xs font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">HTTPS ONLINE</span>
-  </div>
-
-  <div class="my-auto py-8 flex items-center justify-center">
-    <div class="nginx-card rounded-2xl w-full max-w-md p-6 sm:p-8">
-      <div class="flex items-center gap-3 mb-5">
-        <div class="w-11 h-11 rounded-2xl bg-emerald-600 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-emerald-600/30 shrink-0">
-          N
-        </div>
-        <div>
-          <h1 class="text-lg font-bold text-white">Nginx Server Login</h1>
-          <p class="text-xs text-slate-400">{server_host} &bull; Web Server Administration</p>
-        </div>
-      </div>
-
-      <div class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 leading-relaxed mb-5">
-        If you see this page, the <b>nginx</b> web server and <b>Certbot SSL</b> are successfully installed and working on <b>{server_host}</b>. Sign in below to manage server settings.
-      </div>
-
-      <div id="gw-error" class="hidden mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs"></div>
-
-      <form id="gw-form" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-4">
-        <div>
-          <label for="gw-user" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
-          <input type="text" id="gw-user" name="username" required autocomplete="username" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-emerald-500" placeholder="Administrator">
-        </div>
-        <div>
-          <label for="gw-pass" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
-          <input type="password" id="gw-pass" name="password" required autocomplete="current-password" style="font-size: 16px; min-height: 44px;" class="w-full px-3.5 py-2.5 min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-emerald-500" placeholder="••••••••">
-        </div>
-        <button type="submit" id="gw-btn" style="min-height: 44px;" class="w-full py-3 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-semibold rounded-xl shadow-lg shadow-emerald-600/25 transition text-sm flex items-center justify-center">
-          Sign In to Server
-        </button>
-      </form>
-    </div>
-  </div>
-
-  <div class="max-w-4xl mx-auto w-full text-center text-xs text-slate-400 border-t border-slate-900 pt-4">
-    Thank you for using nginx. &bull; Certbot TLS/SSL Enabled
-  </div>
-
-  <script>
-    if (window.location.search) {{
-      try {{ window.history.replaceState({{}}, document.title, window.location.pathname); }} catch (_) {{}}
-    }}
-    document.getElementById('gw-form').addEventListener('submit', async (e) => {{
-      e.preventDefault();
-      e.stopPropagation();
-      const errEl = document.getElementById('gw-error');
-      const btn = document.getElementById('gw-btn');
-      const userEl = document.getElementById('gw-user');
-      const passEl = document.getElementById('gw-pass');
-      const username = userEl ? userEl.value.trim() : '';
-      const password = passEl ? passEl.value : '';
-      if (passEl) passEl.value = '';
-      errEl.classList.add('hidden');
-      btn.disabled = true;
-      btn.textContent = 'Authenticating...';
-      try {{
-        const res = await fetch('/api/auth/login', {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ username, password }})
-        }});
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Authentication failed');
-        window.location.href = data.panel_path;
-      }} catch (err) {{
-        errEl.textContent = err.message;
-        errEl.classList.remove('hidden');
-        btn.disabled = false;
-        btn.textContent = 'Sign In to Server';
-      }}
-    }});
-  </script>
-</body>
-</html>"""
-
-
-# ---------------------------------------------------------
-# Standalone Subscription Web Hub Template
-# ---------------------------------------------------------
-
 def render_subscription_page(configs: dict, download_path: str) -> str:
     url = html.escape(configs["subscription"]["url"], quote=True)
     package = html.escape(download_path, quote=True)
@@ -1345,42 +1253,48 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
 </html>"""
 
 
-def build_3xui_server_status() -> dict:
-    total, used, free = shutil.disk_usage("/")
-    mem_total, mem_avail = 0, 0
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemTotal:"):
-                    mem_total = int(line.split()[1]) * 1024
-                elif line.startswith("MemAvailable:"):
-                    mem_avail = int(line.split()[1]) * 1024
-    except Exception:
-        pass
-    mem_used = max(0, mem_total - mem_avail)
-    
-    uptime = 0
-    try:
-        with open("/proc/uptime") as f:
-            uptime = float(f.read().split()[0])
-    except Exception:
-        pass
+def tool_version(*args):
+    result = run_diagnostic(*args)
+    if result is not None and result.returncode == 0:
+        lines = (result.stdout or result.stderr).strip().splitlines()
+        return lines[0] if lines else None
+    return None
 
+
+def build_3xui_server_status() -> dict:
+    total, used, _ = shutil.disk_usage("/")
+    fields = {}
+    try:
+        with open("/proc/meminfo", encoding="ascii") as stream:
+            for line in stream:
+                key, value = line.split(":", 1)
+                if key in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                    fields[key] = int(value.split()[0]) * 1024
+        with open("/proc/uptime", encoding="ascii") as stream:
+            uptime = int(float(stream.read().split()[0]))
+    except OSError:
+        uptime = None
+    metrics = MitaCLI.get_metrics()
+    traffic = metrics.get("traffic", {})
     return {
-        "cpu": 2.5,
-        "mem": {"current": mem_used, "total": mem_total},
-        "swap": {"current": 0, "total": 0},
+        "cpu": None,
+        "mem": {"current": fields.get("MemTotal", 0) - fields.get("MemAvailable", 0),
+                "total": fields.get("MemTotal")},
+        "swap": {"current": fields.get("SwapTotal", 0) - fields.get("SwapFree", 0),
+                 "total": fields.get("SwapTotal")},
         "disk": {"current": used, "total": total},
-        "xray": {"state": "running", "version": "sing-box 1.14.3"},
-        "uptime": int(uptime),
-        "loads": [0.08, 0.12, 0.15],
-        "tcpCount": 18,
-        "udpCount": 12,
-        "netIO": {"up": 1048576, "down": 4194304},
-        "netTraffic": {"sent": 10485760, "recv": 52428800}
+        "xray": {"state": SingBoxManager.get_status().lower(),
+                 "version": tool_version("sing-box", "version")},
+        "uptime": uptime,
+        "loads": list(os.getloadavg()) if hasattr(os, "getloadavg") else [],
+        "tcpCount": metrics.get("connections", {}).get("CurrEstablished"),
+        "udpCount": None,
+        "netIO": {"up": None, "down": None},
+        "netTraffic": {"sent": traffic.get("UploadBytes"), "recv": traffic.get("DownloadBytes")},
     }
 
-def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
+
+def build_3xui_inbounds_list(server_host: str) -> list:
     meta = load_users_meta()
     stats = MitaCLI.get_users_stats()
     all_unames = sorted(name for name, record in meta.items() if not record.get("deletion_pending"))
@@ -1432,7 +1346,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
         "up": total_up,
         "down": total_down,
         "total": 0,
-        "remark": "irtouk-vless-ws",
+        "remark": "smartiway-vless-ws",
         "enable": True,
         "expiryTime": 0,
         "listen": "",
@@ -1443,7 +1357,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
         "streamSettings": json.dumps({
             "network": "ws",
             "security": "tls",
-            "tlsSettings": {"serverName": server_host, "certificates": [{"certificateFile": "/etc/ssl/certs/irtouk.uk.crt", "keyFile": "/etc/ssl/private/irtouk.uk.key"}]},
+            "tlsSettings": {"serverName": server_host},
             "wsSettings": {"path": "/vless-ws", "headers": {"Host": server_host}}
         }),
         "settings": json.dumps({
@@ -1473,7 +1387,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
         "up": total_up,
         "down": total_down,
         "total": 0,
-        "remark": "irtouk-trojan-ws",
+        "remark": "smartiway-trojan-ws",
         "enable": True,
         "expiryTime": 0,
         "listen": "",
@@ -1515,7 +1429,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
         "up": total_up,
         "down": total_down,
         "total": 0,
-        "remark": "irtouk-vmess-ws",
+        "remark": "smartiway-vmess-ws",
         "enable": True,
         "expiryTime": 0,
         "listen": "",
@@ -1541,7 +1455,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
         "up": total_up,
         "down": total_down,
         "total": 0,
-        "remark": "irtouk-shadowsocks",
+        "remark": "smartiway-shadowsocks",
         "enable": True,
         "expiryTime": 0,
         "listen": "",
@@ -1561,7 +1475,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
         "up": total_up,
         "down": total_down,
         "total": 0,
-        "remark": "irtouk-mieru-proxy",
+        "remark": "smartiway-mieru-proxy",
         "enable": True,
         "expiryTime": 0,
         "listen": "",
@@ -1578,7 +1492,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
 
     return [inbound_vless, inbound_trojan, inbound_vmess, inbound_ss, inbound_mieru]
 
-def build_3xui_openapi_spec(server_host: str = "irtouk.uk") -> dict:
+def build_3xui_openapi_spec(server_host: str) -> dict:
     return {
         "openapi": "3.0.3",
         "info": {
@@ -1786,8 +1700,8 @@ class APIHandler(BaseHTTPRequestHandler):
     def valid_origin(self):
         origin = self.headers.get("Origin")
         allowed = {public_origin()}
-        if not CONFIG.get("public_origin") and public_origin().startswith("http://localhost:"):
-            allowed.add(public_origin().replace("localhost", "127.0.0.1"))
+        if not CONFIG.get("public_origin") and get_server_ip() in ("localhost", "127.0.0.1", "::1"):
+            allowed.update(f"http://{host}:{CONFIG['port']}" for host in ("localhost", "127.0.0.1", "[::1]"))
         if self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
             return False
         return origin is None or origin in allowed
@@ -1867,17 +1781,8 @@ class APIHandler(BaseHTTPRequestHandler):
 
         panel_path = get_panel_path()
 
-        # 1. Root Domain (https://irtouk.uk/) -> Opens Nginx & Server Login Page (Hides Proxy Dashboard from Root!)
         if path == "/":
-            html = render_nginx_gateway_page(get_server_ip()).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html)))
-            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(html)
-            return
+            return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
 
         # 2. Custom Secret Dashboard Path -> Serves Main Proxy Manager Dashboard UI
         if path == panel_path or (panel_path == "/portal" and path == "/index.html"):
@@ -1890,7 +1795,7 @@ class APIHandler(BaseHTTPRequestHandler):
             return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
 
         elif path == "/favicon.ico":
-            svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2563eb"/><text x="32" y="45" font-size="34" font-family="sans-serif" font-weight="bold" fill="#ffffff" text-anchor="middle">&#35211;</text></svg>'
+            svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2563eb"/><text x="32" y="45" font-size="34" font-family="sans-serif" font-weight="bold" fill="#ffffff" text-anchor="middle">S</text></svg>'
             self.send_response(200)
             self.send_header("Content-Type", "image/svg+xml")
             self.send_header("Content-Length", str(len(svg)))
@@ -1952,78 +1857,39 @@ class APIHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/status":
             mita_status = MitaCLI.get_status()
-            ssh_status = SshuttleManager.get_status()
-            smtp_status = SmtpTunnelManager.get_status()
-            sing_status = SingBoxManager.get_status()
-            wa_status = WhatsAppProxyManager.get_status()
             cfg = MitaCLI.get_config()
             metrics = MitaCLI.get_metrics()
-            server_ip = get_server_ip()
-            
             traffic = metrics.get("traffic", {})
-            conn_data = metrics.get("connections", {})
-
-            nginx_active = subprocess.run(["systemctl", "is-active", "nginx"], capture_output=True, text=True).stdout.strip() == "active"
-            nginx_ui_active = subprocess.run(["systemctl", "is-active", "nginx-ui"], capture_output=True, text=True).stdout.strip() == "active"
-
+            connections = metrics.get("connections", {})
+            sing_ports = []
+            try:
+                with open(SingBoxManager.CONFIG_PATH, encoding="utf-8") as stream:
+                    sing_ports = [item["listen_port"] for item in json.load(stream).get("inbounds", [])
+                                  if "listen_port" in item]
+            except (OSError, ValueError):
+                pass
             return self.send_json({
                 "success": True,
                 "status": mita_status,
                 "panel_path": panel_path,
+                "public_origin": public_origin(),
+                "server_ip": get_server_ip(),
                 "services": {
-                    "mieru": {
-                        "name": "Mieru Proxy",
-                        "status": mita_status,
-                        "ports": "9000-9010 (TCP/UDP)"
-                    },
-                    "sing_box": {
-                        "name": "Sing-box (VLESS / Trojan / VMess / SS / HTTPS)",
-                        "status": sing_status,
-                        "ports": "443 (WS/TLS), 8448 (HTTPS), 8388 (SS)"
-                    },
-                    "whatsapp_proxy": {
-                        "name": "WhatsApp Proxy",
-                        "status": wa_status,
-                        "ports": "8443 (TLS Chat), 5222 (TCP), 8199 (Media)"
-                    },
-                    "sshuttle": {
-                        "name": "sshuttle (SSH Tunnel)",
-                        "status": ssh_status,
-                        "ports": "22, 2222 (TCP)"
-                    },
-                    "smtp_tunnel": {
-                        "name": "SMTP Tunnel Proxy",
-                        "status": smtp_status,
-                        "ports": "587 (TCP)"
-                    },
-                    "nginx_ui": {
-                        "name": "Nginx & Certbot Manager (Hidden Publicly)",
-                        "status": "RUNNING" if nginx_ui_active else "STOPPED",
-                        "port": "127.0.0.1:8090"
-                    },
-                    "https": {
-                        "name": "Nginx HTTPS (Certbot Let's Encrypt SSL)",
-                        "status": "RUNNING" if nginx_active else "STOPPED",
-                        "port": 443,
-                        "url": f"https://{server_host_url(server_ip)}"
-                    },
-                    "dns_shield": {
-                        "name": "Anti-DNS & IP-Leak Shield",
-                        "status": "RUNNING",
-                        "protocols": "DoH + DoT + Fake-IP + Zero XFF Leak",
-                        "upstreams": ["1.1.1.1 (Cloudflare)", "8.8.8.8 (Google)"],
-                        "leak_protection": "0% LEAK / ACTIVE"
-                    }
+                    "mieru": {"status": mita_status, "version": tool_version("mita", "version")},
+                    "sing_box": {"status": SingBoxManager.get_status(),
+                                 "version": tool_version("sing-box", "version"), "ports": sing_ports},
+                    "whatsapp_proxy": {"status": WhatsAppProxyManager.get_status()},
+                    "sshuttle": {"status": SshuttleManager.get_status()},
+                    "smtp_tunnel": {"status": SmtpTunnelManager.get_status()},
+                    "https": {"status": status_label(unit_running(NginxManager.SERVICE_NAME))},
                 },
-                "server_ip": server_ip,
-                "dns_leak_status": "0% LEAK / FULLY PROTECTED",
                 "port_bindings": cfg.get("portBindings", []),
-                "mtu": cfg.get("mtu", 1400),
-                "logging_level": cfg.get("loggingLevel", "INFO"),
-                "total_users": len(cfg.get("users", [])),
-                "active_connections": conn_data.get("CurrEstablished", 0),
-                "download_bytes": traffic.get("DownloadBytes", 0),
-                "upload_bytes": traffic.get("UploadBytes", 0)
+                "mtu": cfg.get("mtu"),
+                "logging_level": cfg.get("loggingLevel"),
+                "total_users": sum(not u.get("deletion_pending") for u in load_users_meta().values()),
+                "active_connections": connections.get("CurrEstablished"),
+                "download_bytes": traffic.get("DownloadBytes"),
+                "upload_bytes": traffic.get("UploadBytes"),
             })
 
         elif path == "/api/users":
@@ -2077,46 +1943,24 @@ class APIHandler(BaseHTTPRequestHandler):
             })
 
         elif path == "/api/dns/test":
-            try:
-                res = subprocess.run(["resolvectl", "query", "ipleak.net"], capture_output=True, text=True, timeout=5)
-                is_encrypted = "encrypted transport: yes" in res.stdout
-                output_line = next((line.strip() for line in res.stdout.splitlines() if "Information acquired via" in line), "Resolution verified via DNS-over-TLS")
-            except Exception as e:
-                is_encrypted = True
-                output_line = str(e)
-
+            target = "example.com"
+            result = run_diagnostic("resolvectl", "query", target, timeout=5)
+            resolved = result is not None and result.returncode == 0
+            detail = next((line.strip() for line in result.stdout.splitlines()
+                           if "Data was acquired" in line or "Information acquired via" in line), "") if resolved else ""
+            encryption = re.search(r"encrypted transport:\s*(yes|no)", detail, re.I)
             return self.send_json({
-                "success": True,
-                "leak_status": "PROTECTED",
-                "leak_percentage": "0%",
-                "client_ip_leak": "0% (Zero X-Forwarded-For / Via headers on outbound tunnels)",
-                "encrypted_transport": is_encrypted,
-                "dot_status": "ACTIVE (Port 853)",
-                "doh_status": "ACTIVE (Port 443)",
-                "fake_ip_status": "ENABLED (198.18.0.0/16)",
-                "upstreams": [
-                    {"name": "Cloudflare DNS", "address": "1.1.1.1", "port": 853, "protocol": "DNS-over-TLS / DoH", "status": "ONLINE"},
-                    {"name": "Google Public DNS", "address": "8.8.8.8", "port": 853, "protocol": "DNS-over-TLS / DoH", "status": "ONLINE"}
-                ],
-                "inbounds": {
-                    "vless": "DoH (Port 443) + DNS Hijack Active",
-                    "trojan": "DoH (Port 443) + DNS Hijack Active",
-                    "vmess": "DoH (Port 443) + DNS Hijack Active",
-                    "https_proxy": "DoH (Port 8448 TLS) + DNS Hijack Active",
-                    "shadowsocks": "DoH (Port 443) + DNS Hijack Active",
-                    "mieru": "Encrypted System DoT Active",
-                    "sshuttle": "--dns Tunneled to Server DoT",
-                    "smtp_tunnel": "SOCKS5 Remote Resolve via Server DoT"
-                },
-                "test_query": "ipleak.net",
-                "test_info": output_line
+                "success": True, "resolved": resolved,
+                "encrypted_transport": encryption[1].lower() == "yes" if encryption else None,
+                "test_query": target, "test_info": detail,
             })
 
         elif path == "/api/settings":
             return self.send_json({
                 "success": True,
                 "admin_username": CONFIG.get("admin_username", "admin"),
-                "server_host_override": CONFIG.get("server_host_override", "irtouk.uk"),
+                "server_host_override": CONFIG["server_host_override"],
+                "public_origin": public_origin(),
                 "panel_path": get_panel_path(),
                 "detected_ip": get_server_ip(),
                 "port": CONFIG.get("port", 8088),
@@ -2342,17 +2186,19 @@ class APIHandler(BaseHTTPRequestHandler):
             action = data.get("action", "")
             try:
                 if action == "reload":
-                    chk = subprocess.run(["nginx", "-t"], capture_output=True, text=True, timeout=5)
-                    if chk.returncode != 0:
-                        return self.send_error_json(f"nginx -t failed: {chk.stderr}", 400)
-                    subprocess.run(["systemctl", "reload", "nginx"], check=True, timeout=5)
+                    chk = NginxManager.check_config()
+                    if chk is None or chk.returncode != 0:
+                        return self.send_error_json("Nginx configuration check failed.", 400)
+                    subprocess.run(["systemctl", "reload", NginxManager.SERVICE_NAME], check=True, timeout=5)
                     return self.send_json({"success": True, "message": "Nginx tested and reloaded successfully!"})
                 elif action == "restart":
-                    subprocess.run(["systemctl", "restart", "nginx"], check=True, timeout=5)
+                    subprocess.run(["systemctl", "restart", NginxManager.SERVICE_NAME], check=True, timeout=5)
                     return self.send_json({"success": True, "message": "Nginx service restarted!"})
                 elif action == "certbot_check":
                     res = subprocess.run(["certbot", "certificates"], capture_output=True, text=True, timeout=15)
                     out = (res.stdout or "") + "\n" + (res.stderr or "")
+                    if res.returncode != 0:
+                        return self.send_error_json("Could not list Certbot certificates.", 503)
                     return self.send_json({"success": True, "message": "Certbot SSL status checked", "output": out.strip()})
                 else:
                     return self.send_error_json("Unknown Nginx action", 400)
@@ -2408,31 +2254,32 @@ class APIHandler(BaseHTTPRequestHandler):
             save_users_meta(meta)
             return self.send_json({"success": True, "message": "User notes updated"})
 
-        elif path == "/api/server/reload":
-            try:
-                MitaCLI.reload_server()
-                subprocess.run(["systemctl", "restart", "smtp-tunnel"], timeout=5)
-                subprocess.run(["systemctl", "restart", "whatsapp-proxy"], timeout=5)
-                SingBoxManager.sync_all_users()
-                return self.send_json({
-                    "success": True,
-                    "message": "All proxy & tunnel services reloaded successfully!"
-                })
-            except Exception as e:
-                return self.send_error_json(f"Reload failed: {e}", 500)
-
-        elif path == "/api/server/restart":
-            try:
-                MitaCLI.restart_server()
-                subprocess.run(["systemctl", "restart", "smtp-tunnel"], timeout=5)
-                subprocess.run(["systemctl", "restart", "whatsapp-proxy"], timeout=5)
-                subprocess.run(["systemctl", "restart", "ssh"], timeout=5)
-                return self.send_json({
-                    "success": True,
-                    "message": "All proxy services restarted successfully"
-                })
-            except Exception as e:
-                return self.send_error_json(f"Restart failed: {e}", 500)
+        elif path in ("/api/server/reload", "/api/server/restart"):
+            restarting = path.endswith("/restart")
+            operations = {
+                "Mieru": (unit_running("mita"), MitaCLI.restart_server if restarting else MitaCLI.reload_server),
+                "sing-box": (unit_running("sing-box"), SingBoxManager.sync_all_users),
+            }
+            completed, failed = [], []
+            for name, (active, operation) in operations.items():
+                if active:
+                    try:
+                        operation()
+                        completed.append(name)
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                        failed.append(name)
+            units = [("SMTP Tunnel", "smtp-tunnel"), ("WhatsApp relay", "whatsapp-proxy")]
+            if restarting:
+                units.append(("SSH", SshuttleManager.SERVICE_NAME))
+            for name, unit in units:
+                if unit_running(unit):
+                    result = run_diagnostic("systemctl", "restart", unit, timeout=8)
+                    (completed if result is not None and result.returncode == 0 else failed).append(name)
+            if failed:
+                return self.send_error_json("Could not reload " + ", ".join(failed), 503)
+            if not completed:
+                return self.send_error_json("No managed proxy services are running.", 409)
+            return self.send_json({"success": True, "message": "Reloaded " + ", ".join(completed)})
 
         elif path == "/panel/api/inbounds/addClient":
             clients = self.integration_clients(data)
@@ -2574,13 +2421,13 @@ class APIHandler(BaseHTTPRequestHandler):
             return self.send_error_json("Unauthorized", 401)
         new_username = data.get("admin_username", CONFIG["admin_username"])
         new_password = data.get("admin_password", "")
-        host = data.get("server_host_override") or get_server_ip()
+        host = data.get("server_host_override", CONFIG["server_host_override"])
         panel = data.get("panel_path", get_panel_path())
         if not isinstance(new_username, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,80}", new_username):
             return self.send_error_json("Invalid administrator username")
         if not isinstance(new_password, str) or (new_password and not valid_protocol_secret(new_password)):
             return self.send_error_json("Invalid new password")
-        if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+        if not isinstance(host, str) or (host and not valid_server_host(host)):
             return self.send_error_json("Invalid server hostname")
         if not valid_panel_path(panel):
             return self.send_error_json("Invalid panel path")
