@@ -34,7 +34,7 @@ Use the panel's integration token in the `Authorization: Bearer <API_TOKEN>` hea
 
 ## One-command installation
 
-On Ubuntu 24.04 amd64 with systemd, point a DNS hostname at the server and run this from a terminal. Replace the hostname and email before running it.
+The installer supports Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13 on amd64 and arm64 with systemd. Point a DNS hostname at the server and run this from a terminal. Replace the hostname and email before running it.
 
 ```sh
 git clone https://github.com/nima-sadria/smartiway.git && sudo bash smartiway/install.sh --domain proxy.example.com --email admin@example.com

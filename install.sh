@@ -10,7 +10,8 @@ Usage:
   sudo bash install.sh --domain proxy.example.com --certificate /path/fullchain.pem --key /path/privkey.pem
   sudo bash install.sh --local [--panel-port 18088]
 Options: --with-ssh --with-whatsapp --admin-password-file /path/to/private-file
-Ubuntu 24.04 amd64 with systemd. Re-run the same command to update in place.
+Ubuntu 22.04, 24.04 or 26.04, or Debian 12 or 13, with systemd (amd64 or arm64).
+Re-run the same command to update in place.
 HELP
 }
 if [[ $# -eq 0 || "$1" == --help ]]; then usage; exit 0; fi
@@ -39,8 +40,30 @@ done
 [[ "$EUID" == 0 ]] || fail "Run the installer with sudo."
 [[ "$(cat /proc/1/comm)" == systemd ]] || fail "Enable systemd, then start the distribution again."
 source /etc/os-release
-[[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(dpkg --print-architecture)" == amd64 ]] ||
-    fail "This installer supports Ubuntu 24.04 amd64."
+nginx_package=nginx
+nginx_pcre=libpcre2-8-0
+case "$ID:${VERSION_ID:-}" in
+    ubuntu:22.04)
+        nginx_package=nginx-core
+        nginx_pcre=libpcre3
+        nginx_ssl=libssl3
+        ;;
+    debian:12) nginx_ssl=libssl3 ;;
+    ubuntu:24.04|ubuntu:26.04|debian:13) nginx_ssl=libssl3t64 ;;
+    *) fail "Detected ${PRETTY_NAME:-$ID}. Supported systems: Ubuntu 22.04, 24.04, 26.04 and Debian 12, 13." ;;
+esac
+arch=$(dpkg --print-architecture)
+case "$arch" in
+    amd64)
+        mita_digest=4de66f6e8617a92fe5a873bb29ef792cb43a0bc729ecec179b955d135645dabb
+        sing_box_digest=2e1c5c0f1e5d9323ea7cdecd41cd2f1cb68685e4161c4cb24068abd5248f0f31
+        ;;
+    arm64)
+        mita_digest=07838f0e89049343eb9ab8f30d882be0ba240c696342036b52f140d3c5fa059e
+        sing_box_digest=33fd6b3e2f2bce8cff52f81d71d43877fcd56871196c76754a56977f4c01163d
+        ;;
+    *) fail "Detected architecture $arch. Supported architectures: amd64 and arm64." ;;
+esac
 [[ "$panel_port" =~ ^[1-9][0-9]{0,4}$ && "$panel_port" -ge 1024 && "$panel_port" -le 65535 ]] ||
     fail "Choose a panel port between 1024 and 65535."
 for reserved in 2222 5222 587 8199 8388 8443 8448 9000 10001 10002 10003; do
@@ -100,6 +123,14 @@ if [[ -f "$state/install-profile" ]]; then
     [[ "$(cat "$state/install-profile")" == "$profile" ]] ||
         fail "Repeat the original hostname, port and service options when updating this instance."
 fi
+
+packages=(ca-certificates curl python3-venv openssl "$nginx_pcre" "$nginx_ssl" zlib1g libcrypt1)
+if (( with_ssh )) && [[ ! -x /usr/sbin/sshd ]]; then packages+=(openssh-server); fi
+if (( ! local_mode )) && [[ -z "$certificate" ]]; then packages+=(certbot); fi
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -qy --no-install-recommends "${packages[@]}"
+
 # A first installation must not take over another service's socket.
 if [[ ! -f "$app/config.json" ]]; then
     python3 - "$listen" "$panel_port" "$with_ssh" "$with_whatsapp" <<'PY'
@@ -123,17 +154,11 @@ for transport, address, number in ports:
 PY
 fi
 
-packages=(ca-certificates curl python3-venv openssl libpcre2-8-0 libssl3t64 zlib1g libcrypt1)
-if (( with_ssh )) && [[ ! -x /usr/sbin/sshd ]]; then packages+=(openssh-server); fi
-if (( ! local_mode )) && [[ -z "$certificate" ]]; then packages+=(certbot); fi
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -qy --no-install-recommends "${packages[@]}"
 chmod 755 "$work"
 (
     cd "$work"
-    apt-get download nginx
-    dpkg-deb -x nginx_*.deb nginx
+    apt-get download "$nginx_package"
+    dpkg-deb -x "${nginx_package}"_*.deb nginx
 )
 install -m 755 "$work/nginx/usr/sbin/nginx" "$bin/nginx"
 
@@ -145,11 +170,11 @@ download_core() {
     install -m 755 "$work/$name/usr/bin/$name" "$bin/$name"
 }
 download_core mita \
-    https://github.com/enfein/mieru/releases/download/v3.40.0/mita_3.40.0_amd64.deb \
-    4de66f6e8617a92fe5a873bb29ef792cb43a0bc729ecec179b955d135645dabb
+    "https://github.com/enfein/mieru/releases/download/v3.40.0/mita_3.40.0_$arch.deb" \
+    "$mita_digest"
 download_core sing-box \
-    https://github.com/SagerNet/sing-box/releases/download/v1.14.6/sing-box_1.14.6_linux_amd64.deb \
-    2e1c5c0f1e5d9323ea7cdecd41cd2f1cb68685e4161c4cb24068abd5248f0f31
+    "https://github.com/SagerNet/sing-box/releases/download/v1.14.6/sing-box_1.14.6_linux_$arch.deb" \
+    "$sing_box_digest"
 if ! getent passwd mita >/dev/null; then
     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin mita
 fi
