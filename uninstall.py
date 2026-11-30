@@ -24,6 +24,7 @@ class StackPaths:
     nginx_cache: Path = Path("/var/lib/smartiway-nginx")
     ssh_homes: Path = Path("/var/lib/smartiway-ssh-homes")
     acme_root: Path = Path("/etc/letsencrypt")
+    launcher: Path = Path("/usr/local/bin/smartiway")
 
     @property
     def app(self):
@@ -207,6 +208,8 @@ def uninstall(paths, *, dry_run=False):
             remove_tree(paths.nginx_cache / name)
         if not any(paths.nginx_cache.iterdir()):
             paths.nginx_cache.rmdir()
+    if paths.launcher.is_symlink() and Path(os.readlink(paths.launcher)) == paths.root / "bin/smartiway":
+        paths.launcher.unlink()
     remove_tree(paths.root)
     print("SmartiWay and its installation data were removed.")
 

@@ -64,7 +64,7 @@ class SecurityTests(unittest.TestCase):
     def request(self, method, path, body=None, **headers):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            if body is not None:
+            if isinstance(body, dict):
                 headers["Content-Type"] = "application/json"
                 body = json.dumps(body)
             connection.request(method, path, body=body, headers=headers)
@@ -84,6 +84,29 @@ class SecurityTests(unittest.TestCase):
             "X-CSRF-Token": json.loads(content)["csrf_token"],
             "Origin": self.origin,
         }
+
+    def test_browser_login_submits_credentials_and_redirects(self):
+        path = "/login/browser"
+        form = {"Content-Type": "application/x-www-form-urlencoded", "Origin": self.origin}
+        credentials = {"username": "admin", "password": self.admin_password}
+        body = urllib.parse.urlencode(credentials)
+        self.assertEqual(self.request("POST", path, body, **dict(form, Origin="null"))[0], 403)
+        self.assertEqual(self.request("POST", path, credentials, Origin=self.origin)[0], 415)
+        invalid = urllib.parse.urlencode(dict(credentials, password="incorrect"))
+        status, headers, _ = self.request("POST", path, invalid, **form)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/?login_error=invalid")
+        self.assertIsNone(headers.get("Set-Cookie"))
+
+        status, headers, content = self.request("POST", path, body, **form)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/portal")
+        self.assertEqual(content, b"")
+        cookie = headers["Set-Cookie"]
+        self.assertIn("; HttpOnly; Secure; SameSite=Strict;", cookie)
+        status, _, content = self.request("GET", "/api/auth/me", Cookie=cookie.split(";", 1)[0])
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(content)["authenticated"])
 
     def add_user(self, headers):
         status, _, content = self.request(

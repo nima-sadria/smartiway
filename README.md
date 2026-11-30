@@ -44,13 +44,21 @@ The installer asks for an administrator password and starts the panel, Mita, sin
 
 For a loopback-only WSL installation with systemd, replace the domain and email flags with `--local` and open `http://localhost:18088/`. This mode creates a local TLS certificate at `/opt/smartiway-stack/state/tls/cert.pem`. Trust that certificate explicitly in test clients. The integrated instance is managed by `smartiway-stack.target`. A first unattended installation can pass a mode-0600 password file with `--admin-password-file`.
 
-To update, run `git -C smartiway pull --ff-only && sudo bash smartiway/install.sh` with the same hostname or local mode, panel port, TLS mode, and optional services. Installed users, credentials and configuration are retained under `/opt/smartiway-stack`.
+The installer starts SmartiWay and enables it at system boot. Run `sudo smartiway` over SSH to open the maintenance menu, or run a command directly.
+
+```sh
+sudo smartiway update
+sudo smartiway reset-password
+sudo smartiway uninstall
+```
+
+Updates reuse the installation options and retain users and configuration under `/opt/smartiway-stack`. If the `smartiway` command is missing on an older installation, run `git -C smartiway pull --ff-only && sudo bash smartiway/install.sh` once with the original flags. Password reset restarts the panel and rotates its management API token.
 
 ### Uninstall
 
 ```sh
-sudo python3 smartiway/uninstall.py --dry-run
-sudo python3 smartiway/uninstall.py
+sudo smartiway uninstall --dry-run
+sudo smartiway uninstall
 ```
 
 Uninstall permanently removes the stack's services, application files, configuration, databases, keys, managed SSH accounts and their installer-owned home directories. It also removes the dedicated certificate renewal hook and any dedicated Let's Encrypt certificate issued by the installer. Shared system packages and accounts, externally supplied certificates, and SSH home directories from older releases outside the installer's directory are retained. The older `--purge` flag still runs the same full uninstall.

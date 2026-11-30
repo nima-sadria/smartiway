@@ -17,6 +17,7 @@ HELP
 if [[ $# -eq 0 || "$1" == --help ]]; then usage; exit 0; fi
 
 domain= email= certificate= key= password_file= local_mode=0 with_ssh=0 with_whatsapp=0 panel_port=18088
+tls_args=()
 while (( $# )); do
     case "$1" in
         --local) local_mode=1; shift ;;
@@ -79,10 +80,12 @@ else
         fail "Pass the public DNS hostname with --domain."
     if [[ -n "$certificate$key" ]]; then
         [[ -s "$certificate" && -s "$key" ]] || fail "Pass readable --certificate and --key files."
+        tls_args=(--certificate "$(realpath -s -- "$certificate")" --key "$(realpath -s -- "$key")")
         certificate=$(realpath "$certificate")
         key=$(realpath "$key")
     else
         [[ "$email" == *@* ]] || fail "Pass --email for Let's Encrypt or provide a certificate and key."
+        tls_args=(--email "$email")
     fi
     host=$domain
     listen=0.0.0.0
@@ -95,14 +98,20 @@ if [[ -n "$password_file" ]]; then
 fi
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
-[[ -f "$source_dir/app.py" && -f "$source_dir/requirements.txt" ]] || fail "Run install.sh from the SmartiWay checkout."
+[[ -f "$source_dir/app.py" && -f "$source_dir/requirements.txt" && -f "$source_dir/smartiway.sh" ]] ||
+    fail "Run install.sh from the SmartiWay checkout."
 root=/opt/smartiway-stack
 app="$root/app"
 state="$root/state"
 bin="$root/bin"
 unit=smartiway-stack
+launcher=/usr/local/bin/smartiway
 exec 9>/run/smartiway-stack.lock
 flock -n 9 || fail "Another installation is running."
+if [[ -e "$launcher" || -L "$launcher" ]]; then
+    [[ -L "$launcher" && "$(readlink "$launcher")" == "$bin/smartiway" ]] ||
+        fail "$launcher is already owned by another installation."
+fi
 for directory in "$root" "$app" "$state"; do
     [[ ! -L "$directory" ]] || fail "Expected a real directory at $directory."
 done
@@ -124,7 +133,7 @@ if [[ -f "$state/install-profile" ]]; then
         fail "Repeat the original hostname, port and service options when updating this instance."
 fi
 
-packages=(ca-certificates curl python3-venv openssl "$nginx_pcre" "$nginx_ssl" zlib1g libcrypt1)
+packages=(ca-certificates curl git python3-venv openssl "$nginx_pcre" "$nginx_ssl" zlib1g libcrypt1)
 if (( with_ssh )) && [[ ! -x /usr/sbin/sshd ]]; then packages+=(openssh-server); fi
 if (( ! local_mode )) && [[ -z "$certificate" ]]; then packages+=(certbot); fi
 export DEBIAN_FRONTEND=noninteractive
@@ -431,4 +440,12 @@ if (( ! local_mode )); then
         fail "Nginx HTTPS validation failed. For private CAs, use a locally trusted chain."
 fi
 printf '%s\n' "$profile" > "$state/install-profile"
+if (( ! local_mode )); then
+    printf '%s\0' "${tls_args[@]}" > "$state/update-tls"
+fi
+install -m 755 "$source_dir/smartiway.sh" "$bin/smartiway"
+if [[ ! -d "$(dirname -- "$launcher")" ]]; then
+    install -d -m 755 "$(dirname -- "$launcher")"
+fi
+ln -sfn "$bin/smartiway" "$launcher"
 printf 'SmartiWay is running at %s/\n' "$origin"

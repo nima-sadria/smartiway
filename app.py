@@ -1714,7 +1714,7 @@ class APIHandler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         path = self.path.partition("?")[0]
-        if path in ("/", "/login", "/api/auth/login", "/api/auth/logout"):
+        if path in ("/", "/login", "/login/browser", "/api/auth/login", "/api/auth/logout"):
             route = path
         elif path.startswith(("/sub/", "/api/sub/")):
             route = "/sub/<token>"
@@ -1766,6 +1766,15 @@ class APIHandler(BaseHTTPRequestHandler):
 
     def send_error_json(self, message: str, status: int = 400):
         self.send_json({"error": message, "success": False}, status=status)
+
+    def redirect_browser_login(self, location, cookie=None):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
 
     def get_cookie(self, name: str) -> str:
         cookie_header = self.headers.get("Cookie", "")
@@ -2195,16 +2204,19 @@ class APIHandler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send_error_json("Invalid request target", 400)
         path = url.path.rstrip("/")
-        login = path in ("/login", "/api/auth/login")
+        browser_login = path == "/login/browser"
+        login = browser_login or path in ("/login", "/api/auth/login")
         if url.query:
             return self.send_error_json("Query parameters are not accepted here", 400)
         if login:
-            if not self.valid_origin():
+            if not self.valid_origin() or (browser_login and not self.headers.get("Origin")):
                 return self.send_error_json("Invalid request origin", 403)
+            if browser_login and self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                return self.send_error_json("Unsupported Content-Type", 415)
         elif not self.authorize_change(path):
             return
         try:
-            data = self.read_request_body(path == "/login" or self.authorized_integration(path))
+            data = self.read_request_body(browser_login or path == "/login" or self.authorized_integration(path))
         except OverflowError:
             return self.send_error_json("Request body is too large", 413)
         except TypeError:
@@ -2227,10 +2239,14 @@ class APIHandler(BaseHTTPRequestHandler):
         username = data.get("username")
         password = data.get("password")
         if not isinstance(username, str) or not isinstance(password, str):
+            if path == "/login/browser":
+                return self.redirect_browser_login("/?login_error=invalid")
             return self.send_error_json("Invalid admin username or password", 401)
         username = username.strip()
         client_ip = self.get_client_ip()
         if not login_allowed(client_ip, username):
+            if path == "/login/browser":
+                return self.redirect_browser_login("/?login_error=limited")
             return self.send_error_json("Too many login attempts. Try again later.", 429)
         if username == CONFIG.get("admin_username") and verify_password(password, CONFIG):
             record_login_success(client_ip, username)
@@ -2245,6 +2261,8 @@ class APIHandler(BaseHTTPRequestHandler):
             cookie_val = f"3x-ui={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
             cookie_val2 = f"mieru_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
 
+            if path == "/login/browser":
+                return self.redirect_browser_login(get_panel_path(), cookie_val2)
             if path == "/login":
                 return self.send_json({
                     "success": True,
@@ -2261,6 +2279,8 @@ class APIHandler(BaseHTTPRequestHandler):
                     "csrf_token": get_session(token)["csrf"]
                 }, headers={"Set-Cookie": cookie_val2})
         else:
+            if path == "/login/browser":
+                return self.redirect_browser_login("/?login_error=invalid")
             if path == "/login":
                 return self.send_json({
                     "success": False,

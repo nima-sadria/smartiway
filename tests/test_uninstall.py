@@ -17,13 +17,14 @@ class UninstallTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         base = Path(self.directory.name)
         self.paths = uninstall.StackPaths(base / "stack", base / "systemd", base / "hook", base / "cache",
-                                           base / "ssh-homes", base / "letsencrypt")
+                                           base / "ssh-homes", base / "letsencrypt", base / "smartiway")
         for directory in (self.paths.app / "data", self.paths.state, self.paths.units,
                           self.paths.root / "venv", self.paths.root / "bin", self.paths.nginx_cache / "body",
                           self.paths.ssh_homes, self.paths.acme_root / "renewal"):
             directory.mkdir(parents=True)
         (self.paths.state / "install-profile").write_text("localhost 18088 1 0\n")
         (self.paths.state / "credentials.key").write_text("test key")
+        self.paths.launcher.symlink_to(self.paths.root / "bin/smartiway")
         (self.paths.app / "config.json").write_text(json.dumps({"manage_ssh": True}))
         self.user_id = "a" * 32
         (self.paths.app / "data/users_meta.json").write_text(
@@ -72,6 +73,7 @@ class UninstallTests(unittest.TestCase):
             uninstall.uninstall(self.paths, dry_run=True)
             self.assertFalse(requests)
             self.assertTrue(self.panel.exists())
+            self.assertTrue(self.paths.launcher.is_symlink())
             uninstall.uninstall(self.paths)
             uninstall.uninstall(self.paths)
 
@@ -80,6 +82,7 @@ class UninstallTests(unittest.TestCase):
         self.assertEqual(next(call for call in requests if call[:2] == ("systemctl", "stop")),
                          ("systemctl", "stop", self.panel.name))
         self.assertFalse(self.paths.root.exists())
+        self.assertFalse(self.paths.launcher.is_symlink())
         self.assertFalse(self.panel.exists())
         self.assertFalse(self.target.exists())
         self.assertFalse(self.paths.renewal_hook.exists())

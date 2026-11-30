@@ -996,6 +996,13 @@ let selectedServiceTab = 'sub';
 // ==========================================
 document.addEventListener('DOMContentLoaded', () => {
   if (window.location.search) {
+    const loginError = new URLSearchParams(window.location.search).get('login_error');
+    if (loginError === 'invalid' || loginError === 'limited') {
+      document.getElementById('login-error-text').textContent = loginError === 'limited'
+        ? 'Too many login attempts. Try again later.'
+        : 'Invalid admin username or password.';
+      document.getElementById('login-error').classList.remove('hidden');
+    }
     try {
       window.history.replaceState({}, document.title, window.location.pathname);
     } catch (_) {}
@@ -1391,35 +1398,6 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast(err.message, 'error');
     } finally {
       submitBtn.disabled = false;
-    }
-  });
-
-  // Login Form
-  document.getElementById('form-login')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const userEl = document.getElementById('login-username');
-    const passEl = document.getElementById('login-password');
-    const username = userEl ? userEl.value.trim() : '';
-    const password = passEl ? passEl.value : '';
-    if (passEl) passEl.value = '';
-    const errBox = document.getElementById('login-error');
-    const errText = document.getElementById('login-error-text');
-
-    errBox.classList.add('hidden');
-    const btn = document.getElementById('login-btn');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="animate-spin">⏳</span> Authenticating...';
-
-    try {
-      const result = await apiCall('/api/auth/login', 'POST', { username, password });
-      window.location.replace(result.panel_path);
-    } catch (err) {
-      errText.textContent = err.message || 'Login failed';
-      errBox.classList.remove('hidden');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = '<span>Sign In</span>';
     }
   });
 
