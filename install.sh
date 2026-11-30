@@ -200,6 +200,26 @@ for transport, address, number in ports:
 PY
 fi
 
+ssh_ports=""
+ssh_port_directives=""
+if (( with_ssh )); then
+    ssh_ports="2222"
+    ssh_port_directives="Port 2222"
+    if { [[ -f "$state/sshd_config" ]] && grep -Fxq 'Port 22' "$state/sshd_config" &&
+        systemctl is-active --quiet "$unit-ssh.service"; } ||
+        python3 -c 'import socket, sys
+with socket.socket() as listener:
+    try:
+        listener.bind((sys.argv[1], 22))
+    except OSError:
+        sys.exit(1)' "$listen"; then
+        ssh_ports+=" 22"
+        ssh_port_directives+=$'\nPort 22'
+    else
+        printf 'SmartiWay: TCP port 22 is already in use. Managed SSH will use port 2222.\n' >&2
+    fi
+fi
+
 chmod 755 "$work"
 (
     cd "$work"
@@ -294,6 +314,7 @@ SMARTIWAY_NGINX_READONLY=1
 SMARTIWAY_SSH_UNIT=$unit-ssh
 SMARTIWAY_SSH_HOME_ROOT=/var/lib/smartiway-ssh-homes
 SMARTIWAY_SSH_HOST_KEY_PUB=$state/ssh-key.pub
+SMARTIWAY_SSH_PORTS="$ssh_ports"
 SMARTIWAY_WHATSAPP_UNIT=$unit-whatsapp
 EOF
 
@@ -424,8 +445,8 @@ if (( with_ssh )); then
     install -d -m 0711 /var/lib/smartiway-ssh-homes
     if [[ ! -s "$state/ssh-key" ]]; then ssh-keygen -q -t ed25519 -N '' -f "$state/ssh-key"; fi
     cat > "$state/sshd_config" <<EOF
+$ssh_port_directives
 ListenAddress $listen
-Port 2222
 HostKey $state/ssh-key
 PasswordAuthentication yes
 PermitRootLogin no

@@ -88,9 +88,11 @@ class SecurityTests(unittest.TestCase):
         }
 
     def test_browser_login_submits_credentials_and_redirects(self):
-        status, _, page = self.request("GET", "/")
+        status, headers, page = self.request("GET", "/")
         self.assertEqual(status, 200)
+        self.assertEqual(headers.get_all("Referrer-Policy"), ["same-origin"])
         self.assertIn(b'autocomplete="username"', page)
+        self.assertIn(b'autocomplete="current-password"', page)
         self.assertEqual(page.count(b'type="password"'), 1)
         path = "/login/browser"
         form = {"Content-Type": "application/x-www-form-urlencoded", "Origin": self.origin}
@@ -195,19 +197,19 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/html", browser_headers["Content-Type"])
         status, mobile_headers, encoded = self.request(
-            "GET", sub_url.path, Accept="text/html", **{"User-Agent": "Shadowrocket"},
+            "GET", sub_url.path, Accept="text/html", **{"User-Agent": "Happ"},
         )
         self.assertEqual(status, 200)
         self.assertIn("text/plain", mobile_headers["Content-Type"])
         self.assertEqual(mobile_headers["Cache-Control"], "no-store")
         self.assertEqual(mobile_headers["Profile-Title"], "SmartiWay")
-        self.assertEqual(mobile_headers["Vary"], "User-Agent, X-Client")
+        self.assertEqual(mobile_headers["Vary"], "User-Agent, X-Client, Sec-Fetch-Mode, Sec-Fetch-Dest")
         self.assertEqual(mobile_headers["Profile-Web-Page-Url"], sub_url.geturl() + "?format=web")
         status, _, raw = self.request("GET", sub_url.path + "?format=raw")
         self.assertEqual(status, 200)
         self.assertEqual(base64.b64decode(encoded, validate=True), raw)
         self.assertEqual(self.request("GET", sub_url.path)[2], encoded)
-        for agent in ("CFNetwork Darwin", "INCY", "Happ", "Streisand"):
+        for agent in ("CFNetwork Darwin", "Happ", "Streisand"):
             with self.subTest(agent=agent):
                 result = self.request("GET", sub_url.path, Accept="text/html", **{"User-Agent": agent})
                 self.assertEqual((result[0], result[2]), (200, encoded))
@@ -215,7 +217,8 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("outbounds", json.loads(json_feed))
         self.assertEqual(
-            self.request("GET", sub_url.path, **{"User-Agent": "sing-box", "X-Client": "INCY"})[2], encoded,
+            self.request("GET", sub_url.path, **{"User-Agent": "sing-box", "X-Client": "INCY"})[2],
+            self.request("GET", sub_url.path + "?format=extended")[2],
         )
         status, _, yaml_feed = self.request("GET", sub_url.path + "?format=clash", **{"X-Client": "INCY"})
         self.assertEqual(status, 200)
@@ -296,12 +299,18 @@ class SecurityTests(unittest.TestCase):
                 "password": self.user_password, "host_key": [public_key],
             }])
             self.assertEqual(self.request("GET", path + "?format=base64")[0], 404)
-            status, _, page = self.request("GET", path + "?format=web")
+            browser = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+            status, page_headers, page = self.request("GET", path, **browser)
             self.assertEqual(status, 200)
+            self.assertEqual(page_headers["Referrer-Policy"], "no-referrer")
+            self.assertEqual(self.request("GET", path + "?format=web")[2], page)
+            self.assertEqual(self.request("GET", path, **browser, **{"X-Client": "happ"})[0], 404)
             self.assertIn(b"SSH client settings:", page)
             self.assertIn(b"Download SMTP Tunnel client package", page)
+            self.assertIn(rb".\start.bat", page)
             self.assertIn(b"bash ./start.sh", page)
-            self.assertIn(rb".\.venv\Scripts\python.exe tunnel.py stop", page)
+            self.assertIn(b"py -3 tunnel.py stop", page)
+            self.assertIn(b"python3 tunnel.py stop", page)
             self.assertNotIn(self.user_password.encode(), page)
             status, _, package = self.request("GET", path + "/package")
             self.assertEqual(status, 200)
@@ -346,7 +355,7 @@ class SecurityTests(unittest.TestCase):
         cfg = json.loads(data)["config"]
         self.assertEqual({item["tag"] for item in json.loads(cfg["singbox_json"])["outbounds"]},
                          {"vmess", "shadowsocks"})
-        self.assertEqual([item["type"] for item in yaml.safe_load(cfg["clash_yaml"])["proxies"]], ["ss"])
+        self.assertEqual([item["type"] for item in yaml.safe_load(cfg["clash_yaml"])["proxies"]], ["vmess", "ss"])
         self.assertFalse(cfg["client_json"])
         self.assertNotIn("sshuttle", cfg)
         self.assertNotIn("smtp_tunnel", cfg)
@@ -366,6 +375,38 @@ class SecurityTests(unittest.TestCase):
             app.SingBoxManager.sync_all_users()
         configured = json.loads(config_path.read_text(encoding="utf-8"))["inbounds"]
         self.assertEqual([inbound["type"] for inbound in configured], ["vmess", "shadowsocks"])
+
+    def test_refresh_includes_mieru_transports_and_each_managed_ssh_port(self):
+        headers = self.sign_in()
+        self.add_user(headers)
+        users = app.load_users_meta()
+        record = users["sample_user"]
+        record["inbounds"] = ["vless", "vmess", "trojan", "shadowsocks", "mieru", "ssh", "smtp"]
+        app.save_users_meta(users)
+        app.CONFIG.update(manage_ssh=True, ssh_ports=[2222])
+        path = "/sub/" + app.subscription_token(record)
+        key_file = self.store.with_name("ssh-key.pub")
+        key_file.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n")
+        with patch.dict(app.os.environ, {
+            "SMARTIWAY_SSH_HOST_KEY_PUB": str(key_file), "SMARTIWAY_SSH_PORTS": "2222 22",
+        }), patch.object(app.MitaCLI, "get_config", return_value={"portBindings": [
+            {"port": 9000, "protocol": "TCP"}, {"port": 9000, "protocol": "UDP"},
+        ]}):
+            status, _, response = self.request("GET", path, **{"User-Agent": "Shadowrocket/2.2.93"})
+            self.assertEqual(status, 200)
+            nodes = yaml.safe_load(response)["proxies"]
+            self.assertEqual(len(nodes), 8)
+            self.assertEqual({node["type"] for node in nodes}, {"vless", "vmess", "trojan", "ss", "mieru", "ssh"})
+            self.assertEqual({node["transport"] for node in nodes if node["type"] == "mieru"}, {"TCP", "UDP"})
+            self.assertEqual({node["port"] for node in nodes if node["type"] == "ssh"}, {22, 2222})
+            status, _, response = self.request("GET", path, **{"X-Client": "INCY"})
+            self.assertEqual(status, 200)
+            uris = [urllib.parse.urlsplit(line) for line in base64.b64decode(response).decode().splitlines()]
+            self.assertEqual(len(uris), 8)
+            self.assertEqual({uri.scheme for uri in uris}, {"vless", "vmess", "trojan", "ss", "mierus", "ssh"})
+            self.assertEqual({urllib.parse.parse_qs(uri.query)["protocol"][0] for uri in uris
+                              if uri.scheme == "mierus"}, {"TCP", "UDP"})
+            self.assertEqual({uri.port for uri in uris if uri.scheme == "ssh"}, {22, 2222})
 
     def test_server_identity_uses_configured_origin_and_rejects_untrusted_host(self):
         app.CONFIG.update(public_origin="https://panel.example.test:8443", server_host_override="")

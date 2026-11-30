@@ -598,13 +598,13 @@ Server: {server_host}:587
 TLS: The client verifies the server certificate using its trust store or a configured CA file.
 Local SOCKS5 Proxy: 127.0.0.1:1080
 
-Extract the package, then open a terminal in the extracted folder.
+Install Python 3 and extract the package, then open a terminal in the extracted folder.
 Linux / macOS: run bash ./start.sh
-Windows: run start.bat
+Windows (Command Prompt or PowerShell): run .\\start.bat
 
 To stop, press Ctrl+C or open a second terminal in this folder and run:
-Linux / macOS: .venv/bin/python tunnel.py stop
-Windows: .venv/Scripts/python.exe tunnel.py stop
+Linux / macOS: python3 tunnel.py stop
+Windows: py -3 tunnel.py stop
 
 Once connected, set your app's SOCKS5 proxy to 127.0.0.1:1080.
 The config.yaml file contains the credentials for this account. Keep it private.
@@ -1046,6 +1046,23 @@ def generate_client_configs(username: str, record: dict, mita_cfg: dict, server_
     yaml_password = json.dumps(password, ensure_ascii=False)
     yaml_username = json.dumps(username, ensure_ascii=False)
     label = record["id"][:8]
+    managed_ports = os.environ.get("SMARTIWAY_SSH_PORTS")
+    ssh_ports = [int(port) for port in managed_ports.split()] if managed_ports is not None else CONFIG.get(
+        "ssh_ports", [22, 2222],
+    )
+    ssh_nodes = []
+    if "ssh" in selected and CONFIG["manage_ssh"] and (key_file := os.environ.get("SMARTIWAY_SSH_HOST_KEY_PUB")):
+        try:
+            with open(key_file, encoding="ascii") as stream:
+                host_key = stream.readline(1024).split()[:2]
+        except (OSError, UnicodeError):
+            host_key = []
+        if len(host_key) == 2 and host_key[0] == "ssh-ed25519":
+            ssh_nodes = [{
+                "type": "ssh", "tag": "ssh" if len(ssh_ports) == 1 else f"ssh-{port}",
+                "server": server_host, "server_port": port, "user": username, "password": password,
+                "host_key": [" ".join(host_key)],
+            } for port in ssh_ports]
 
     # 8. Clash.Meta / Mihomo YAML snippet (Multi-Protocol!)
     clash_proxies = []
@@ -1056,7 +1073,7 @@ def generate_client_configs(username: str, record: dict, mita_cfg: dict, server_
         proto = pb.get("protocol", "TCP")
         port_range = pb.get("portRange")
         port_single = pb.get("port")
-        proxy_name = f"smartiway-{label}-Mieru-{proto}"
+        proxy_name = f"smartiway-{label}-Mieru-{proto}-{port_range or port_single}"
         proxy_names.append(proxy_name)
         
         yaml_lines = [
@@ -1110,6 +1127,24 @@ def generate_client_configs(username: str, record: dict, mita_cfg: dict, server_
       headers:
         Host: "{server_host}" """)
 
+    p_vmess = f"smartiway-{label}-VMess"
+    proxy_names.append(p_vmess)
+    clash_proxies.append(f"""  - name: "{p_vmess}"
+    type: vmess
+    server: "{server_host}"
+    port: 443
+    uuid: "{user_uuid}"
+    alterId: 0
+    cipher: auto
+    tls: true
+    servername: "{server_host}"
+    udp: true
+    network: ws
+    ws-opts:
+      path: /vmess-ws
+      headers:
+        Host: "{server_host}" """)
+
     # Shadowsocks proxy in Clash
     p_ss = f"smartiway-{label}-Shadowsocks"
     proxy_names.append(p_ss)
@@ -1121,11 +1156,18 @@ def generate_client_configs(username: str, record: dict, mita_cfg: dict, server_
     password: {yaml_password}
     udp: true """)
 
-    optional_clash = {p_vless: "vless", p_trojan: "trojan", p_ss: "shadowsocks"}
+    optional_clash = {p_vless: "vless", p_trojan: "trojan", p_vmess: "vmess", p_ss: "shadowsocks"}
     filtered = [(name, proxy) for name, proxy in zip(proxy_names, clash_proxies)
                 if optional_clash.get(name, "mieru") in selected]
     proxy_names = [name for name, _ in filtered]
     clash_proxies = [proxy for _, proxy in filtered]
+    for node in ssh_nodes:
+        name = f"smartiway-{label}-SSH-{node['server_port']}"
+        proxy_names.append(name)
+        clash_proxies.append("  - " + json.dumps({
+            "name": name, "type": "ssh", "server": node["server"], "port": node["server_port"],
+            "username": node["user"], "password": node["password"], "host-key": node["host_key"],
+        }, ensure_ascii=False))
     group_proxies = "\n".join(f"      - \"{p}\"" for p in proxy_names)
     clash_yaml = f"""# ========================================================
 # SmartiWay subscription profile
@@ -1211,7 +1253,6 @@ rules:
         "loggingLevel": "INFO"
     }
 
-    ssh_ports = CONFIG.get("ssh_ports", [22, 2222])
     ssh_commands = {port: f"sshuttle -r {shlex.quote(username + '@' + url_host(server_host) + ':' + str(port))} "
                           "0.0.0.0/0 -v --dns" for port in ssh_ports}
 
@@ -1222,7 +1263,7 @@ rules:
     sub_url = public_origin() + sub_path if sub_path else ""
 
     http_injector_info = {
-        "host": server_host, "port_ssh": ssh_ports[0],
+        "host": server_host, "port_ssh": ssh_ports[0] if ssh_ports else None,
         "port_ssl": ssh_ports[1] if len(ssh_ports) > 1 else None,
         "username": username, "password": password, "sni": server_host,
         "payload": (
@@ -1245,19 +1286,7 @@ rules:
          "username": username, "password": password, "tls": tls},
     ]
     singbox_outbounds = [entry for entry in singbox_outbounds if entry["tag"] in selected]
-    if "ssh" in selected and CONFIG["manage_ssh"] and ssh_ports:
-        key_file = os.environ.get("SMARTIWAY_SSH_HOST_KEY_PUB")
-        if key_file:
-            try:
-                with open(key_file, encoding="ascii") as stream:
-                    host_key = stream.readline(1024).split()[:2]
-            except (OSError, UnicodeError):
-                host_key = []
-            if len(host_key) == 2 and host_key[0] == "ssh-ed25519":
-                singbox_outbounds.append({
-                    "type": "ssh", "tag": "ssh", "server": server_host, "server_port": ssh_ports[0],
-                    "user": username, "password": password, "host_key": [" ".join(host_key)],
-                })
+    singbox_outbounds.extend(ssh_nodes)
 
     # 14. Official WhatsApp Proxy (Ports 8443 TLS Chat, 5222 TCP Chat, 8199 Media)
     wa_link_tls = f"https://wa.me/proxy?host={server_host}&chatPort=8443&mediaPort=8199&chatTLS=true"
@@ -1337,8 +1366,8 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
         host = html.escape(configs["server_host"])
         package = html.escape(download_path, quote=True)
         commands = (
-            ("Windows", r".\start.bat", r".\.venv\Scripts\python.exe tunnel.py stop"),
-            ("Linux / macOS", "bash ./start.sh", ".venv/bin/python tunnel.py stop"),
+            ("Windows (Command Prompt or PowerShell)", r".\start.bat", "py -3 tunnel.py stop"),
+            ("Linux / macOS", "bash ./start.sh", "python3 tunnel.py stop"),
         )
         platform_blocks = []
         for platform, start, stop in commands:
@@ -1358,8 +1387,8 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
       <h2 id="smtp-title" class="text-xl font-semibold">SMTP Tunnel</h2>
       <p>Account <code>{account}</code> · Server <code>{host}:{smtp["server_port"]}</code></p>
       <a class="text-blue-400" href="{package}" download>Download SMTP Tunnel client package</a>
-      <p>The package includes your account credentials in <code>config.yaml</code>. Extract it and
-         open a terminal in that folder. Keep the package private.</p>
+      <p>Install Python 3, extract the package, then open a terminal in the extracted folder.
+         The package includes your account credentials in <code>config.yaml</code>. Keep it private.</p>
       {"".join(platform_blocks)}
       <p>Run the stop command from a second terminal in the same folder, or press Ctrl+C in the
          first terminal. Set your app to use SOCKS5 at <code>{smtp["socks_proxy"]}</code>.</p>
@@ -1438,6 +1467,28 @@ def subscription_share_links(singbox_json: str) -> list[str]:
             credential = f"{outbound['method']}:{outbound['password']}".encode()
             userinfo = base64.urlsafe_b64encode(credential).decode("ascii").rstrip("=")
             links.append(f"ss://{userinfo}@{address}#SmartiWay-shadowsocks")
+    return links
+
+
+def extended_subscription_links(configs: dict) -> list[str]:
+    links = []
+    userinfo = ":".join(urllib.parse.quote(configs[field], safe="") for field in ("username", "password"))
+    host = url_host(configs["server_host"])
+    if "mieru" in configs["inbounds"] and configs["client_json"]:
+        profile = json.loads(configs["client_json"])["profiles"][0]
+        for binding in profile["servers"][0]["portBindings"]:
+            protocol = binding.get("protocol", "TCP").upper()
+            port = binding.get("portRange") or binding.get("port")
+            if protocol not in ("TCP", "UDP") or not port:
+                continue
+            title = f"SmartiWay-Mieru-{protocol}-{port}"
+            params = urllib.parse.urlencode({"profile": title, "port": port, "protocol": protocol})
+            links.append(f"mierus://{userinfo}@{host}?{params}#{title}")
+    if configs["singbox_json"]:
+        for node in json.loads(configs["singbox_json"])["outbounds"]:
+            if node["type"] == "ssh":
+                port = node["server_port"]
+                links.append(f"ssh://{userinfo}@{host}:{port}#SmartiWay-SSH-{port}")
     return links
 
 
@@ -1844,13 +1895,13 @@ class APIHandler(BaseHTTPRequestHandler):
                     break
         return str(peer)
 
-    def end_headers(self):
+    def end_headers(self, *, referrer_policy="no-referrer"):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                          "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", referrer_policy)
         self.send_header("X-Robots-Tag", "noindex")
         super().end_headers()
 
@@ -1955,7 +2006,8 @@ class APIHandler(BaseHTTPRequestHandler):
             raise ValueError("Expected an object")
         return data
 
-    def serve_file(self, file_path: str, content_type: str, extra_headers: list = None):
+    def serve_file(self, file_path: str, content_type: str, extra_headers: list = None,
+                   *, referrer_policy="no-referrer"):
         if not os.path.exists(file_path):
             self.send_error(404, "File not found")
             return
@@ -1969,7 +2021,7 @@ class APIHandler(BaseHTTPRequestHandler):
             if extra_headers:
                 for k, v in extra_headers:
                     self.send_header(k, v)
-            self.end_headers()
+            self.end_headers(referrer_policy=referrer_policy)
             if self.command != "HEAD":
                 self.wfile.write(content)
         except Exception as e:
@@ -1997,7 +2049,8 @@ class APIHandler(BaseHTTPRequestHandler):
         if path == "/":
             if self.session_token():
                 return self.redirect_browser_login(panel_path)
-            return self.serve_file(os.path.join(STATIC_DIR, "login.html"), "text/html; charset=utf-8")
+            return self.serve_file(os.path.join(STATIC_DIR, "login.html"), "text/html; charset=utf-8",
+                                   referrer_policy="same-origin")
 
         # 2. Custom Secret Dashboard Path -> Serves Main Proxy Manager Dashboard UI
         if path == panel_path or (panel_path == "/portal" and path == "/index.html"):
@@ -2279,34 +2332,39 @@ class APIHandler(BaseHTTPRequestHandler):
         fmt = formats.get("format", [""])[0]
         if set(formats) - {"format"} or len(formats.get("format", [])) > 1:
             return self.send_error_json("Invalid subscription query", 400)
-        if not fmt:
-            client = self.headers.get("X-Client", "").strip().lower()
-            agent = self.headers.get("User-Agent", "").lower()
-            client_formats = {
-                "shadowrocket": "base64", "incy": "base64", "happ": "base64", "streisand": "base64",
-                "mihomo": "clash", "clash": "clash", "stash": "clash", "sing-box": "sing-box",
-            }
-            fmt = client_formats.get(client) or next(
-                (response_format for name, response_format in client_formats.items() if name in agent), "base64",
-            )
+        client = self.headers.get("X-Client", "").strip().lower()
+        agent = self.headers.get("User-Agent", "").lower()
+        client_formats = {
+            "shadowrocket": "shadowrocket", "incy": "extended", "happ": "base64", "streisand": "base64",
+            "mihomo": "clash", "clash": "clash", "stash": "clash", "sing-box": "sing-box",
+        }
+        client_format = client_formats.get(client) or next(
+            (response_format for name, response_format in client_formats.items() if name in agent), None,
+        )
+        browser_navigation = (self.headers.get("Sec-Fetch-Mode") == "navigate"
+                              and self.headers.get("Sec-Fetch-Dest") == "document")
+        fmt = fmt or client_format or ("web" if browser_navigation else "base64")
         profile_headers = {
-            "Vary": "User-Agent, X-Client",
+            "Vary": "User-Agent, X-Client, Sec-Fetch-Mode, Sec-Fetch-Dest",
             "Profile-Title": "SmartiWay",
             "Profile-Update-Interval": "24",
             "Profile-Web-Page-Url": configs["subscription"]["url"] + "?format=web",
         }
-        if fmt in ("raw", "base64"):
+        if fmt in ("raw", "base64", "extended"):
             links = subscription_share_links(configs["singbox_json"]) if configs["singbox_json"] else []
+            if fmt == "extended" or client_format in ("extended", "shadowrocket"):
+                links.extend(extended_subscription_links(configs))
             if not links:
                 return self.send_error_json("No assigned inbound supports this format", 404)
             payload = "\n".join(links) + "\n"
-            if fmt == "base64":
+            if fmt != "raw":
                 payload = base64.b64encode(payload.encode())
             return self.send_payload(payload, "text/plain; charset=utf-8", headers=profile_headers)
-        if fmt in ("clash", "yaml"):
+        if fmt in ("clash", "yaml", "shadowrocket"):
             if not configs["clash_yaml"]:
                 return self.send_error_json("No assigned inbound supports this format", 404)
-            return self.send_payload(configs["clash_yaml"], "application/yaml", "smartiway.yaml", profile_headers)
+            filename = None if fmt == "shadowrocket" else "smartiway.yaml"
+            return self.send_payload(configs["clash_yaml"], "application/yaml", filename, profile_headers)
         if fmt == "sing-box":
             if not configs["singbox_json"]:
                 return self.send_error_json("No assigned inbound supports this format", 404)
@@ -2320,7 +2378,8 @@ class APIHandler(BaseHTTPRequestHandler):
             return self.send_json({"configs": configs})
         if fmt not in ("", "web"):
             return self.send_error_json("Unknown subscription format", 400)
-        return self.send_payload(render_subscription_page(configs, url.path + "/package"), "text/html; charset=utf-8")
+        return self.send_payload(render_subscription_page(configs, url.path + "/package"),
+                                 "text/html; charset=utf-8", headers=profile_headers)
 
     def do_POST(self):
         try:

@@ -69,7 +69,9 @@ Uninstall permanently removes the stack's services, application files, configura
 
 Choose one or more available inbounds in **Add User**. The panel applies the selection to authentication in each service and publishes connection settings only for selected private inbounds. The API accepts `inbounds` with IDs `vless`, `trojan`, `vmess`, `shadowsocks`, `mieru`, `https-proxy`, `ssh` and `smtp`. Existing records and older API clients that omit the field keep the previous assignment behavior. The WhatsApp relay uses its own shared endpoint.
 
-Open the subscription's download page with `?format=web` for SSH connection details and the SMTP Tunnel client package. For users assigned SMTP Tunnel, the page has copyable start and stop commands for Windows, Linux, and macOS. Extract the package and run the commands from that folder. The package contains the account details in `config.yaml`. The installed stack includes assigned SSH accounts in the sing-box JSON export with the server's pinned public host key. Standard Base64 subscriptions contain VLESS, VMess, Trojan and Shadowsocks entries.
+Open the subscription link in a browser to see the download page for the account. You can also select the page explicitly with `?format=web`. If the account has SMTP Tunnel, download and extract its client package, then use the page's copyable start and stop commands for Windows, Linux, or macOS. Run them from the extracted folder. The package contains the account details in `config.yaml`.
+
+Shadowrocket receives Clash-compatible YAML with separate assigned Mieru transports and SSH ports. The INCY response includes extended Mieru and SSH share links alongside the standard nodes. Use `?format=shadowrocket` or `?format=extended` to select these formats explicitly. SSH exports include managed listeners, with TCP 22 added when available and TCP 2222 used by default. The native YAML and sing-box JSON exports carry the pinned public SSH host key.
 
 The selected proxies use the server's outbound connection. Internet reachability depends on the deployment network and the destinations reachable from that server.
 
