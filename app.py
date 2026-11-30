@@ -565,7 +565,7 @@ class SmtpTunnelManager:
     def build_client_zip(cls, username: str, password: str, server_host: str) -> bytes:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for name in ("client.py", "common.py"):
+            for name in ("client.py", "common.py", "tunnel.py"):
                 z.write(os.path.join(BASE_DIR, "smtp-tunnel", name), name)
             
             client_config = smtp_client_config(username, password, server_host)
@@ -573,19 +573,21 @@ class SmtpTunnelManager:
             z.writestr("requirements.txt", "cryptography>=41.0.0\npyyaml>=6.0\n")
             
             start_sh = """#!/bin/bash
-echo "[*] Setting up SMTP Tunnel Client..."
-pip3 install -q -r requirements.txt 2>/dev/null || pip install -q -r requirements.txt
-echo "[*] Starting SMTP Tunnel Proxy on SOCKS5 127.0.0.1:1080..."
-python3 client.py -c config.yaml
+set -e
+cd -- "$(dirname -- "$0")"
+if [ ! -x .venv/bin/python ]; then python3 -m venv .venv; fi
+.venv/bin/python -m pip install -q -r requirements.txt
+exec .venv/bin/python tunnel.py start
 """
             z.writestr("start.sh", start_sh)
             
-            start_bat = """@echo off
-echo [*] Installing requirements...
-pip install -r requirements.txt
-echo [*] Starting SMTP Tunnel Proxy on 127.0.0.1:1080...
-python client.py -c config.yaml
-pause
+            start_bat = r"""@echo off
+cd /d "%~dp0"
+if not exist ".venv\Scripts\python.exe" (
+    py -3 -m venv .venv || exit /b 1
+)
+".venv\Scripts\python.exe" -m pip install -q -r requirements.txt || exit /b 1
+".venv\Scripts\python.exe" tunnel.py start
 """
             z.writestr("start.bat", start_bat)
 
@@ -596,16 +598,16 @@ Server: {server_host}:587
 TLS: The client verifies the server certificate using its trust store or a configured CA file.
 Local SOCKS5 Proxy: 127.0.0.1:1080
 
-Quick Start:
-1. Linux / macOS:
-   chmod +x start.sh
-   ./start.sh
+Extract the package, then open a terminal in the extracted folder.
+Linux / macOS: run bash ./start.sh
+Windows: run start.bat
 
-2. Windows:
-   Double click start.bat
+To stop, press Ctrl+C or open a second terminal in this folder and run:
+Linux / macOS: .venv/bin/python tunnel.py stop
+Windows: .venv/Scripts/python.exe tunnel.py stop
 
-3. Once connected, configure your browser (or Telegram / SwitchyOmega)
-   to use SOCKS5 proxy at: 127.0.0.1:1080
+Once connected, set your app's SOCKS5 proxy to 127.0.0.1:1080.
+The config.yaml file contains the credentials for this account. Keep it private.
 """
             z.writestr("README.txt", readme)
 
@@ -1329,9 +1331,59 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
         user = html.escape(configs["username"])
         links.append(f"<li>SSH client settings: <code>{host}</code> · TCP <code>{ports}</code> · "
                      f"user <code>{user}</code>. Use the password supplied with this account.</li>")
-    if "smtp_tunnel" in configs:
-        links.append(f'<li><a href="{html.escape(download_path, quote=True)}">Download SMTP Tunnel client package</a>'
-                     ' and open it with the included client.</li>')
+    smtp_section = ""
+    if smtp := configs.get("smtp_tunnel"):
+        account = html.escape(configs["username"])
+        host = html.escape(configs["server_host"])
+        package = html.escape(download_path, quote=True)
+        commands = (
+            ("Windows", r".\start.bat", r".\.venv\Scripts\python.exe tunnel.py stop"),
+            ("Linux / macOS", "bash ./start.sh", ".venv/bin/python tunnel.py stop"),
+        )
+        platform_blocks = []
+        for platform, start, stop in commands:
+            rows = []
+            for action, command in (("Start tunnel", start), ("Stop tunnel", stop)):
+                rows.append(
+                    '<div class="space-y-2" data-command><div class="flex items-center justify-between gap-2">'
+                    f'<span>{action}</span><button type="button" data-copy-command '
+                    f'aria-label="Copy {action.lower()} command for {platform}">Copy</button></div>'
+                    f'<pre dir="ltr" class="overflow-x-auto rounded-lg bg-slate-800 p-3"><code>'
+                    f'{html.escape(command)}</code></pre></div>'
+                )
+            platform_blocks.append(f'<div class="space-y-3"><h3 class="font-semibold">{platform}</h3>'
+                                   f'{"".join(rows)}</div>')
+        smtp_section = f"""
+    <section aria-labelledby="smtp-title" class="space-y-4 rounded-lg bg-slate-900 p-4">
+      <h2 id="smtp-title" class="text-xl font-semibold">SMTP Tunnel</h2>
+      <p>Account <code>{account}</code> · Server <code>{host}:{smtp["server_port"]}</code></p>
+      <a class="text-blue-400" href="{package}" download>Download SMTP Tunnel client package</a>
+      <p>The package includes your account credentials in <code>config.yaml</code>. Extract it and
+         open a terminal in that folder. Keep the package private.</p>
+      {"".join(platform_blocks)}
+      <p>Run the stop command from a second terminal in the same folder, or press Ctrl+C in the
+         first terminal. Set your app to use SOCKS5 at <code>{smtp["socks_proxy"]}</code>.</p>
+      <p id="smtp-copy-status" role="status"></p>
+    </section>
+    <script>
+    document.querySelectorAll('[data-copy-command]').forEach(button => {{
+      button.addEventListener('click', async () => {{
+        const code = button.closest('[data-command]').querySelector('code');
+        const status = document.getElementById('smtp-copy-status');
+        try {{
+          await navigator.clipboard.writeText(code.textContent);
+          status.textContent = 'Command copied.';
+        }} catch {{
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          status.textContent = 'Command selected. Press Ctrl+C or Cmd+C to copy.';
+        }}
+      }});
+    }});
+    </script>"""
     downloads = "\n".join(links)
     return f"""<!doctype html>
 <html lang="en">
@@ -1351,6 +1403,7 @@ def render_subscription_page(configs: dict, download_path: str) -> str:
       {downloads}
       <li><a href="?format=json" download>Download all assigned connection settings</a></li>
     </ul>
+    {smtp_section}
   </main>
 </body>
 </html>"""
@@ -1942,7 +1995,9 @@ class APIHandler(BaseHTTPRequestHandler):
         panel_path = get_panel_path()
 
         if path == "/":
-            return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
+            if self.session_token():
+                return self.redirect_browser_login(panel_path)
+            return self.serve_file(os.path.join(STATIC_DIR, "login.html"), "text/html; charset=utf-8")
 
         # 2. Custom Secret Dashboard Path -> Serves Main Proxy Manager Dashboard UI
         if path == panel_path or (panel_path == "/portal" and path == "/index.html"):
@@ -2238,6 +2293,7 @@ class APIHandler(BaseHTTPRequestHandler):
             "Vary": "User-Agent, X-Client",
             "Profile-Title": "SmartiWay",
             "Profile-Update-Interval": "24",
+            "Profile-Web-Page-Url": configs["subscription"]["url"] + "?format=web",
         }
         if fmt in ("raw", "base64"):
             links = subscription_share_links(configs["singbox_json"]) if configs["singbox_json"] else []

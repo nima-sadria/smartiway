@@ -88,6 +88,10 @@ class SecurityTests(unittest.TestCase):
         }
 
     def test_browser_login_submits_credentials_and_redirects(self):
+        status, _, page = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b'autocomplete="username"', page)
+        self.assertEqual(page.count(b'type="password"'), 1)
         path = "/login/browser"
         form = {"Content-Type": "application/x-www-form-urlencoded", "Origin": self.origin}
         credentials = {"username": "admin", "password": self.admin_password}
@@ -109,6 +113,11 @@ class SecurityTests(unittest.TestCase):
         status, _, content = self.request("GET", "/api/auth/me", Cookie=cookie.split(";", 1)[0])
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(content)["authenticated"])
+        status, headers, _ = self.request("GET", "/", Cookie=cookie.split(";", 1)[0])
+        self.assertEqual((status, headers["Location"]), (303, "/portal"))
+        status, _, page = self.request("GET", "/portal", Cookie=cookie.split(";", 1)[0])
+        self.assertEqual(status, 200)
+        self.assertNotIn(b'id="form-login"', page)
 
     def add_user(self, headers):
         status, _, content = self.request(
@@ -193,6 +202,7 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(mobile_headers["Cache-Control"], "no-store")
         self.assertEqual(mobile_headers["Profile-Title"], "SmartiWay")
         self.assertEqual(mobile_headers["Vary"], "User-Agent, X-Client")
+        self.assertEqual(mobile_headers["Profile-Web-Page-Url"], sub_url.geturl() + "?format=web")
         status, _, raw = self.request("GET", sub_url.path + "?format=raw")
         self.assertEqual(status, 200)
         self.assertEqual(base64.b64decode(encoded, validate=True), raw)
@@ -290,12 +300,16 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn(b"SSH client settings:", page)
             self.assertIn(b"Download SMTP Tunnel client package", page)
+            self.assertIn(b"bash ./start.sh", page)
+            self.assertIn(rb".\.venv\Scripts\python.exe tunnel.py stop", page)
             self.assertNotIn(self.user_password.encode(), page)
             status, _, package = self.request("GET", path + "/package")
             self.assertEqual(status, 200)
             with zipfile.ZipFile(io.BytesIO(package)) as archive:
                 self.assertIn("client.py", archive.namelist())
-                self.assertIn("config.yaml", archive.namelist())
+                self.assertIn("tunnel.py", archive.namelist())
+                self.assertEqual(yaml.safe_load(archive.read("config.yaml"))["client"]["secret"],
+                                 self.user_password)
         with patch.dict(app.os.environ, {"SMARTIWAY_SSH_HOST_KEY_PUB": ""}):
             self.assertEqual(self.request("GET", path + "?format=sing-box")[0], 404)
 

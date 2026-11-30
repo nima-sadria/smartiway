@@ -178,7 +178,7 @@ async function apiCall(endpoint, method = 'GET', data = null) {
   const res = await fetch(endpoint, options);
   if (res.status === 401 && !endpoint.includes('/api/auth/me') && !endpoint.includes('/api/auth/login')) {
     csrfToken = '';
-    showLoginView();
+    window.location.replace('/');
     throw new Error('Session expired. Please sign in again.');
   }
   const json = await res.json();
@@ -198,30 +198,15 @@ async function apiCall(endpoint, method = 'GET', data = null) {
 async function checkAuth() {
   try {
     const data = await apiCall('/api/auth/me');
-    if (data.authenticated) {
-      if (window.location.pathname === "/") {
-        window.location.replace(data.panel_path);
-        return;
-      }
-      showDashboardView();
-      refreshDashboard();
-    } else {
-      showLoginView();
+    if (!data.authenticated) {
+      window.location.replace('/');
+      return;
     }
+    document.getElementById('dashboard-view')?.classList.remove('hidden');
+    refreshDashboard();
   } catch (err) {
-    showLoginView();
+    showToast('Could not check your session. Refresh the page to try again.', 'error');
   }
-}
-
-function showLoginView() {
-  document.querySelectorAll('.modal-overlay.active').forEach(modal => closeModal(modal.id));
-  document.getElementById('login-view')?.classList.remove('hidden');
-  document.getElementById('dashboard-view')?.classList.add('hidden');
-}
-
-function showDashboardView() {
-  document.getElementById('login-view')?.classList.add('hidden');
-  document.getElementById('dashboard-view')?.classList.remove('hidden');
 }
 
 // ==========================================
@@ -996,13 +981,6 @@ let selectedServiceTab = 'sub';
 // ==========================================
 document.addEventListener('DOMContentLoaded', () => {
   if (window.location.search) {
-    const loginError = new URLSearchParams(window.location.search).get('login_error');
-    if (loginError === 'invalid' || loginError === 'limited') {
-      document.getElementById('login-error-text').textContent = loginError === 'limited'
-        ? 'Too many login attempts. Try again later.'
-        : 'Invalid admin username or password.';
-      document.getElementById('login-error').classList.remove('hidden');
-    }
     try {
       window.history.replaceState({}, document.title, window.location.pathname);
     } catch (_) {}

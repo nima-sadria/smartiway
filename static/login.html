@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+  <meta name="theme-color" content="#020617">
+  <meta name="referrer" content="same-origin">
+  <link id="panel-favicon" rel="icon" type="image/png" href="/brand/icon-light.png">
+  <title>SmartiWay</title>
+  <script>
+    try {
+      const theme = localStorage.getItem('mieru_theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.className = theme === 'dark' ? 'dark' : 'light';
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="/panel.css">
+  <link rel="stylesheet" href="/style.css?v=5.3">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-blue-600 selection:text-white">
+
+  <!-- ==================== LOGIN VIEW ==================== -->
+  <div id="login-view" class="flex-1 flex items-center justify-center p-4">
+    <div class="glass-card w-full max-w-md p-6 sm:p-8 relative overflow-hidden">
+
+      <div class="login-heading">
+        <img class="login-logo" src="/brand/wordmark-light.png" alt="">
+        <button class="panel-action" type="button" data-theme-toggle>Theme</button>
+      </div>
+      <h1 class="login-title">Sign in to SmartiWay</h1>
+      <div id="login-error" role="alert" class="hidden mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-xs flex items-center gap-2">
+        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+        <span id="login-error-text">Invalid credentials</span>
+      </div>
+
+      <form id="form-login" method="POST" action="/login/browser" class="space-y-4">
+        <div>
+          <label for="login-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Username</label>
+          <input type="text" id="login-username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" style="font-size: 16px; min-height: 44px;" class="w-full px-4 py-3 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-blue-500 transition-colors">
+        </div>
+        <div>
+          <label for="login-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Password</label>
+          <input type="password" id="login-password" name="password" required autocomplete="current-password" style="font-size: 16px; min-height: 44px;" class="w-full px-4 py-3 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base text-white focus:outline-none focus:border-blue-500 transition-colors" placeholder="••••••••">
+        </div>
+        <button type="submit" id="login-btn" style="min-height: 44px;" class="w-full py-3 min-h-[44px] bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white font-semibold rounded-xl shadow-lg shadow-blue-600/30 transition duration-150 flex items-center justify-center gap-2">
+          <span>Sign In</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const themeButton = document.querySelector('[data-theme-toggle]');
+    const favicon = document.getElementById('panel-favicon');
+    function updateLoginTheme() {
+      const isDark = document.documentElement.classList.contains('dark');
+      themeButton.textContent = isDark ? 'Light mode' : 'Dark mode';
+      favicon.href = isDark ? '/brand/icon-dark.png' : '/brand/icon-light.png';
+    }
+    updateLoginTheme();
+    themeButton.addEventListener('click', () => {
+      const theme = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+      document.documentElement.className = theme;
+      updateLoginTheme();
+      try { localStorage.setItem('mieru_theme', theme); } catch {}
+    });
+    if (location.search) {
+      const error = new URLSearchParams(location.search).get('login_error');
+      if (error === 'invalid' || error === 'limited') {
+        document.getElementById('login-error-text').textContent = error === 'limited'
+          ? 'Too many login attempts. Try again later.'
+          : 'Invalid admin username or password.';
+        document.getElementById('login-error').classList.remove('hidden');
+      }
+      history.replaceState({}, document.title, location.pathname);
+    }
+  </script>
+</body>
+</html>
