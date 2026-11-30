@@ -1,5 +1,7 @@
 # SmartiWay — Multi-Protocol Proxy, Tunnel & Censorship-Bypass Manager
 
+<img src="static/brand/wordmark-light.png" alt="SmartiWay logo" width="420">
+
 A responsive, zero-leak web management panel and **3X-UI API compatible** controller for multi-protocol proxy & DPI-bypass servers:
 
 * **Sing-box (Port 443 TLS & Port 8448 HTTPS & Port 8388 SS):** VLESS-WS-TLS, Trojan-WS-TLS, VMess-WS-TLS, Authenticated HTTPS CONNECT Proxy (TLS), and Shadowsocks (AES-128-GCM).

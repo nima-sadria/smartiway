@@ -559,6 +559,19 @@ button:disabled { cursor: not-allowed; opacity: .6; }
 .service-card small { color: var(--panel-muted); font: .68rem ui-monospace, monospace; overflow-wrap: anywhere; }
 .service-card small:empty { display: none; }
 .login-heading, .dialog-heading { justify-content: space-between; gap: 1rem; margin-bottom: .7rem; }
+.login-logo {
+  flex: 1 1 13rem;
+  min-width: 0;
+  max-width: 13rem;
+  aspect-ratio: 2.6;
+  border-radius: .5rem;
+  background: #040c1d url("/brand/wordmark-dark.png") center / 100% auto no-repeat;
+}
+html.light .login-logo {
+  background-color: #4b5563;
+  background-image: url("/brand/wordmark-light.png");
+}
+.login-heading [data-theme-toggle] { flex: none; }
 .login-title { font-size: 1.5rem; font-weight: 650; margin-bottom: 1.2rem; }
 .dialog-heading h3 { font-size: 1.1rem; font-weight: 650; }
 html.light button.bg-blue-600,

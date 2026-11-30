@@ -41,6 +41,13 @@ from security_storage import CredentialVault, PASSWORD_HASHER, atomic_write, ver
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+BRAND_ASSETS = {
+    "/favicon.ico": "icon-light.png",
+    "/brand/icon-light.png": "icon-light.png",
+    "/brand/icon-dark.png": "icon-dark.png",
+    "/brand/wordmark-light.png": "wordmark-light.png",
+    "/brand/wordmark-dark.png": "wordmark-dark.png",
+}
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 USERS_META_FILE = os.path.join(DATA_DIR, "users_meta.json")
 VAULT = CredentialVault(os.environ.get(
@@ -1885,16 +1892,11 @@ class APIHandler(BaseHTTPRequestHandler):
                 return
             return self.serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
 
-        elif path == "/favicon.ico":
-            svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2563eb"/><text x="32" y="45" font-size="34" font-family="sans-serif" font-weight="bold" fill="#ffffff" text-anchor="middle">S</text></svg>'
-            self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml")
-            self.send_header("Content-Length", str(len(svg)))
-            self.send_header("Cache-Control", "public, max-age=86400")
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(svg)
-            return
+        elif path in BRAND_ASSETS:
+            return self.serve_file(
+                os.path.join(STATIC_DIR, "brand", BRAND_ASSETS[path]),
+                "image/png",
+            )
         elif path.endswith("/app.js") or path == "/app.js":
             return self.serve_file(os.path.join(STATIC_DIR, "app.js"), "application/javascript; charset=utf-8")
         elif path == "/panel.css":

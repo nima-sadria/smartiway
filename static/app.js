@@ -14,6 +14,7 @@ function setTheme(theme) {
   const root = document.documentElement;
   root.classList.toggle('light', theme === 'light');
   root.classList.toggle('dark', theme === 'dark');
+  document.getElementById('panel-favicon').href = `/brand/icon-${theme}.png`;
   document.querySelectorAll('[data-theme-toggle]').forEach(button => {
     button.textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
   });
