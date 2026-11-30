@@ -175,11 +175,8 @@ class TunnelClient:
     async def _upgrade_tls(self):
         """Upgrade to TLS."""
         ssl_context = ssl.create_default_context()
-        if self.ca_cert and os.path.exists(self.ca_cert):
+        if self.ca_cert:
             ssl_context.load_verify_locations(self.ca_cert)
-        else:
-            ssl_context.check_hostname = False
-            ssl_context.verify_mode = ssl.CERT_NONE
 
         transport = self.writer.transport
         protocol = self.writer._protocol

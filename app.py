@@ -6,17 +6,24 @@ Services:
 1. Mieru Proxy (mita) - Ports 9000-9010 (TCP & UDP)
 2. sshuttle VPN - Ports 22, 2222 (TCP)
 3. SMTP Tunnel Proxy - Port 587 (TCP)
-4. Universal Single Subscription Hub for All Inbounds (/sub/<username>)
+4. Universal Single Subscription Hub for All Inbounds (/sub/<token>)
 5. Nginx Reverse Proxy & Nginx UI (Port 8090)
 """
 
+import argparse
+import getpass
+import html
+import ipaddress
 import os
+import re
 import sys
 import json
 import time
 import hmac
 import socket
 import secrets
+import shutil
+import shlex
 import hashlib
 import tempfile
 import threading
@@ -24,18 +31,29 @@ import subprocess
 import urllib.parse
 import io
 import zipfile
-import base64
 import yaml
 import uuid
 from datetime import datetime, timezone
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
+from security_storage import CredentialVault, PASSWORD_HASHER, atomic_write, verify_argon_hash, write_json
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 USERS_META_FILE = os.path.join(DATA_DIR, "users_meta.json")
+VAULT = CredentialVault(os.environ.get(
+    "SMARTIWAY_CREDENTIAL_KEY",
+    os.path.join(os.path.expanduser("~"), ".config", "smartiway", "credentials.key"),
+))
+USER_CHANGES_LOCK = threading.RLock()
+CONFIG_LOCK = threading.RLock()
+USER_ID = re.compile(r"[0-9a-f]{32}")
+SUBSCRIPTION_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+SSH_ACCOUNT = re.compile(r"[a-z_][a-z0-9_.-]{1,31}")
+MAX_BODY_BYTES = 1024 * 1024
 
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(STATIC_DIR, exist_ok=True)
@@ -45,7 +63,7 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 # ---------------------------------------------------------
 
 DEFAULT_CONFIG = {
-    "host": "0.0.0.0",
+    "host": "127.0.0.1",
     "port": 8088,
     "admin_username": "admin",
     "admin_password_hash": "",
@@ -53,70 +71,156 @@ DEFAULT_CONFIG = {
     "api_token": "",
     "server_host_override": "irtouk.uk",
     "panel_path": "/portal",
-    "session_timeout_days": 7
+    "session_timeout_days": 7,
+    "public_origin": "",
+    "trusted_proxies": [],
+    "manage_ssh": True
 }
 
-def hash_password(password: str, salt: str = None) -> tuple[str, str]:
-    if salt is None:
-        salt = secrets.token_hex(16)
-    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000)
-    return key.hex(), salt
+def verify_password(password: str, config: dict) -> bool:
+    if not isinstance(password, str) or not 0 < len(password) <= 1024:
+        return False
+    encoded = config.get("admin_password_hash", "")
+    if encoded.startswith("$argon2id$"):
+        return verify_argon_hash(encoded, password)
+    salt = config.get("admin_salt", "")
+    if not salt or not encoded:
+        return False
+    candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100000)
+    return hmac.compare_digest(candidate.hex(), encoded)
 
-def verify_password(password: str, pwd_hash: str, salt: str) -> bool:
-    calc_hash, _ = hash_password(password, salt)
-    return hmac.compare_digest(calc_hash, pwd_hash)
+
+def set_admin_password(config, password):
+    config["admin_password_hash"] = PASSWORD_HASHER.hash(password)
+    config.pop("admin_salt", None)
+
 
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                cfg.update(loaded)
-        except Exception as e:
-            print(f"[WARN] Failed to load config.json: {e}")
-    else:
-        default_pwd = "admin"
-        pwd_hash, salt = hash_password(default_pwd)
-        cfg["admin_password_hash"] = pwd_hash
-        cfg["admin_salt"] = salt
-
-    # Ensure persistent API Token exists (e.g. for 3X-UI Bearer authentication)
-    if not cfg.get("api_token"):
-        cfg["api_token"] = "3xui_" + secrets.token_hex(28)
-        save_config(cfg)
-
+        with open(CONFIG_FILE, encoding="utf-8") as stream:
+            cfg.update(json.load(stream))
     return cfg
 
+
 def save_config(cfg: dict):
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=4)
-    os.chmod(CONFIG_FILE, 0o600)
+    write_json(CONFIG_FILE, cfg)
+
 
 def load_users_meta() -> dict:
-    meta = {}
-    if os.path.exists(USERS_META_FILE):
-        try:
-            with open(USERS_META_FILE, "r", encoding="utf-8") as f:
-                meta = json.load(f)
-        except Exception as e:
-            print(f"[WARN] Failed to load users_meta.json: {e}")
-            meta = {}
-    
-    updated = False
-    for uname, udata in meta.items():
-        if isinstance(udata, dict) and "sub_token" not in udata:
-            udata["sub_token"] = secrets.token_hex(12)
-            updated = True
-    
-    if updated:
-        save_users_meta(meta)
-    return meta
+    if not os.path.exists(USERS_META_FILE):
+        return {}
+    with open(USERS_META_FILE, encoding="utf-8") as stream:
+        return json.load(stream)
+
 
 def save_users_meta(meta: dict):
-    with open(USERS_META_FILE, "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=4)
-    os.chmod(USERS_META_FILE, 0o600)
+    write_json(USERS_META_FILE, meta)
+
+
+def make_user_record(username, notes):
+    return {
+        "name": username,
+        "id": secrets.token_hex(16),
+        "notes": notes,
+        "sync_pending": True,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def rotate_subscription(record):
+    token = secrets.token_urlsafe(32)
+    record["subscription_ciphertext"] = VAULT.seal(token, record["id"] + ":subscription")
+    record["subscription_digest"] = hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def store_protocol_secret(record, password):
+    record["protocol_ciphertext"] = VAULT.seal(password, record["id"] + ":protocol")
+    if "uuid_ciphertext" not in record:
+        record["uuid_ciphertext"] = VAULT.seal(str(uuid.uuid4()), record["id"] + ":uuid")
+
+
+def protocol_secret(record):
+    return VAULT.open(record["protocol_ciphertext"], record["id"] + ":protocol")
+
+
+def protocol_uuid(record):
+    return VAULT.open(record["uuid_ciphertext"], record["id"] + ":uuid")
+
+
+def subscription_token(record):
+    return VAULT.open(record["subscription_ciphertext"], record["id"] + ":subscription")
+
+
+def resolve_user(meta, user_id):
+    if not USER_ID.fullmatch(user_id):
+        return None
+    return next((name for name, record in meta.items() if record["id"] == user_id), None)
+
+
+def resolve_subscription(meta, token):
+    if not SUBSCRIPTION_TOKEN.fullmatch(token):
+        return None
+    digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+    return next((name for name, record in meta.items()
+                 if not record.get("deletion_pending") and hmac.compare_digest(record.get("subscription_digest", ""), digest)), None)
+
+
+def validate_user_store(meta):
+    VAULT.cipher()
+    for record in meta.values():
+        if "password" in record or "sub_token" in record or not USER_ID.fullmatch(record.get("id", "")):
+            raise ValueError("Legacy user data found. Run the offline migrate-credentials command.")
+        protocol_secret(record)
+        protocol_uuid(record)
+        if "subscription_ciphertext" in record:
+            digest = hashlib.sha256(subscription_token(record).encode("ascii")).hexdigest()
+            if not hmac.compare_digest(record.get("subscription_digest", ""), digest):
+                raise ValueError("Stored subscription credential failed verification.")
+
+
+def migrate_credentials():
+    meta = load_users_meta()
+    legacy = [name for name, record in meta.items()
+              if "password" in record or "sub_token" in record or "id" not in record]
+    if not legacy:
+        validate_user_store(meta)
+        return 0
+
+    if any("protocol_ciphertext" in record for record in meta.values()):
+        VAULT.cipher()
+    else:
+        VAULT.initialize()
+    original = json.dumps(meta)
+    for name in legacy:
+        record = meta[name]
+        password = record.pop("password", "")
+        if not password:
+            raise ValueError("A legacy record lacks a protocol secret. Restore it before migrating.")
+        record.pop("sub_token", None)
+        record["id"] = secrets.token_hex(16)
+        store_protocol_secret(record, password)
+        rotate_subscription(record)
+        record["sync_pending"] = True
+    validate_user_store(meta)
+    backup_purpose = "users-meta-migration-backup"
+    backup = VAULT.seal(original, backup_purpose)
+    if VAULT.open(backup, backup_purpose) != original:
+        raise ValueError("Could not verify the encrypted migration backup.")
+    write_json(os.fspath(USERS_META_FILE) + ".migration.enc", {"ciphertext": backup})
+    save_users_meta(meta)
+    return len(legacy)
+
+
+def valid_account_name(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@+-]{1,63}", value))
+
+
+def valid_protocol_secret(value):
+    return isinstance(value, str) and 10 <= len(value) <= 256 and not any(
+        ord(char) < 32 or ord(char) == 127 for char in value
+    )
+
 
 def parse_byte_size(s: str) -> int:
     if not s or s == "-":
@@ -138,6 +242,14 @@ def parse_byte_size(s: str) -> int:
         return 0
 
 CONFIG = load_config()
+
+
+def public_origin():
+    return CONFIG.get("public_origin") or (
+        "http://localhost:" + str(CONFIG["port"])
+        if CONFIG["host"] in ("localhost", "127.0.0.1") and get_server_ip() in ("localhost", "127.0.0.1")
+        else "https://" + get_server_ip()
+    )
 
 # ---------------------------------------------------------
 # Mita CLI Manager (Service 1: Mieru)
@@ -252,7 +364,9 @@ class MitaCLI:
 
     @classmethod
     def delete_user(cls, username: str):
-        cls.run_cmd(["mita", "delete", "user", username], timeout=5)
+        cfg = cls.run_cmd(["mita", "describe", "config"])
+        if any(entry.get("name") == username for entry in json.loads(cfg).get("users", [])):
+            cls.run_cmd(["mita", "delete", "user", username], timeout=5)
         cls.reload_server()
 
     @classmethod
@@ -282,28 +396,38 @@ class SshuttleManager:
             return "UNKNOWN"
 
     @staticmethod
-    def apply_user(username: str, password: str):
-        subprocess.run(["groupadd", "-f", "sshuttle-users"], check=True)
-        check = subprocess.run(["id", username], capture_output=True)
-        if check.returncode != 0:
-            subprocess.run(["useradd", "-m", "-s", "/bin/bash", "-g", "sshuttle-users", username], check=True)
-        else:
-            subprocess.run(["usermod", "-g", "sshuttle-users", "-s", "/bin/bash", username], check=True)
-        proc = subprocess.Popen(["chpasswd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        _, err = proc.communicate(input=f"{username}:{password}\n")
-        if proc.returncode != 0:
-            raise RuntimeError(f"Failed to set password for sshuttle user: {err.strip()}")
+    def existing_account(username):
+        import pwd
+
+        try:
+            return pwd.getpwnam(username)
+        except KeyError:
+            return None
 
     @staticmethod
-    def delete_user(username: str):
-        protected = [
-            "root", "mita", "nginx", "daemon", "bin", "sys", "sync", "games",
-            "man", "lp", "mail", "news", "uucp", "proxy", "www-data", "backup",
-            "list", "irc", "gnats", "nobody", "systemd-network", "systemd-resolve"
-        ]
-        if username in protected:
-            return
-        subprocess.run(["userdel", "-r", "-f", username], capture_output=True)
+    def owned_account(account, user_id):
+        return account is not None and account.pw_uid >= 1000 and account.pw_gecos == f"SmartiWay {user_id}"
+
+    @classmethod
+    def apply_user(cls, username: str, password: str, user_id: str):
+        if not SSH_ACCOUNT.fullmatch(username) or not valid_protocol_secret(password):
+            raise ValueError("Invalid SSH credentials")
+        account = cls.existing_account(username)
+        if account and not cls.owned_account(account, user_id):
+            raise ValueError("Existing SSH account is outside SmartiWay management")
+        if not account:
+            subprocess.run(["groupadd", "-f", "sshuttle-users"], check=True, capture_output=True, timeout=5)
+            subprocess.run(["useradd", "-m", "-s", "/bin/bash", "-g", "sshuttle-users",
+                            "-c", f"SmartiWay {user_id}", "--", username],
+                           check=True, capture_output=True, timeout=5)
+        subprocess.run(["chpasswd"], input=f"{username}:{password}\n", text=True,
+                       check=True, capture_output=True, timeout=5)
+
+    @classmethod
+    def delete_user(cls, username: str, user_id: str):
+        account = cls.existing_account(username)
+        if cls.owned_account(account, user_id):
+            subprocess.run(["userdel", "-r", "--", username], check=True, capture_output=True, timeout=5)
 
 
 # ---------------------------------------------------------
@@ -313,8 +437,6 @@ class SshuttleManager:
 class SmtpTunnelManager:
     CONFIG_PATH = "/etc/smtp-tunnel/config.yaml"
     USERS_PATH = "/etc/smtp-tunnel/users.yaml"
-    CA_CERT_PATH = "/etc/ssl/certs/irtouk.uk.crt"
-    OPT_DIR = "/opt/smtp-tunnel"
 
     @classmethod
     def get_status(cls) -> str:
@@ -331,59 +453,40 @@ class SmtpTunnelManager:
         try:
             with open(cls.USERS_PATH, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f) or {}
-                return data.get("users", {}) or {}
-        except Exception:
-            return {}
+        except yaml.YAMLError:
+            raise ValueError("Invalid SMTP users file") from None
+        users = data.get("users", {}) if isinstance(data, dict) else None
+        if not isinstance(users, dict):
+            raise ValueError("Invalid SMTP users file")
+        return users
 
     @classmethod
     def save_users(cls, users_dict: dict):
         data = {"users": users_dict}
-        with open(cls.USERS_PATH, "w", encoding="utf-8") as f:
-            yaml.safe_dump(data, f, sort_keys=False)
-        subprocess.run(["systemctl", "restart", "smtp-tunnel"], timeout=5)
+        atomic_write(cls.USERS_PATH, yaml.safe_dump(data, sort_keys=False).encode("utf-8"), preserve_owner=True)
+        subprocess.run(["systemctl", "restart", "smtp-tunnel"], check=True, capture_output=True, timeout=5)
 
     @classmethod
     def apply_user(cls, username: str, secret: str):
         users = cls.load_users()
-        users[username] = {
-            "secret": secret,
-            "logging": True
-        }
+        settings = users.get(username)
+        users[username] = {**(settings if isinstance(settings, dict) else {"logging": True}), "secret": secret}
         cls.save_users(users)
 
     @classmethod
     def delete_user(cls, username: str):
         users = cls.load_users()
-        if username in users:
-            del users[username]
-            cls.save_users(users)
+        users.pop(username, None)
+        cls.save_users(users)
 
     @classmethod
     def build_client_zip(cls, username: str, password: str, server_host: str) -> bytes:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            client_py_path = os.path.join(cls.OPT_DIR, "client.py")
-            if os.path.exists(client_py_path):
-                z.write(client_py_path, "client.py")
+            for name in ("client.py", "common.py"):
+                z.write(os.path.join(BASE_DIR, "smtp-tunnel", name), name)
             
-            common_py_path = os.path.join(cls.OPT_DIR, "common.py")
-            if os.path.exists(common_py_path):
-                z.write(common_py_path, "common.py")
-            
-            client_config = f"""# SMTP Tunnel Client Configuration (x011/smtp-tunnel-proxy)
-# User: {username}
-client:
-  server_host: "{server_host}"
-  server_port: 587
-  username: "{username}"
-  secret: "{password}"
-  socks_port: 1080
-  socks_host: "127.0.0.1"
-
-stealth:
-  min_delay_ms: 50
-  max_delay_ms: 500
-"""
+            client_config = smtp_client_config(username, password, server_host)
             z.writestr("config.yaml", client_config)
             z.writestr("requirements.txt", "cryptography>=41.0.0\npyyaml>=6.0\n")
             
@@ -447,164 +550,153 @@ class SingBoxManager:
 
     @classmethod
     def sync_all_users(cls):
-        try:
-            meta = load_users_meta()
-            cfg = MitaCLI.get_config()
-            mita_users = cfg.get("users", [])
-            
-            all_unames = sorted(list(set(meta.keys()) | {u.get("name") for u in mita_users if u.get("name")}))
-            
-            vless_users = []
-            trojan_users = []
-            vmess_users = []
-            ss_users = []
-            http_users = []
+        meta = load_users_meta()
+        vless_users = []
+        trojan_users = []
+        vmess_users = []
+        ss_users = []
+        http_users = []
 
-            for uname in all_unames:
-                u_meta = meta.get(uname, {})
-                pwd = u_meta.get("password")
-                if not pwd:
-                    for mu in mita_users:
-                        if mu.get("name") == uname:
-                            pwd = mu.get("password")
-                            break
-                if not pwd:
-                    pwd = "password123"
+        for uname, record in sorted(meta.items()):
+            if record.get("deletion_pending"):
+                continue
+            pwd = protocol_secret(record)
+            user_uuid = protocol_uuid(record)
+            vless_users.append({
+                "name": uname,
+                "uuid": user_uuid
+            })
+            trojan_users.append({
+                "name": uname,
+                "password": pwd
+            })
+            vmess_users.append({
+                "name": uname,
+                "uuid": user_uuid,
+                "alterId": 0
+            })
+            ss_users.append({
+                "name": uname,
+                "password": pwd
+            })
+            http_users.append({
+                "username": uname,
+                "password": pwd
+            })
 
-                user_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{uname}@irtouk.uk"))
-                
-                vless_users.append({
-                    "name": uname,
-                    "uuid": user_uuid
-                })
-                trojan_users.append({
-                    "name": uname,
-                    "password": pwd
-                })
-                vmess_users.append({
-                    "name": uname,
-                    "uuid": user_uuid,
-                    "alterId": 0
-                })
-                ss_users.append({
-                    "name": uname,
-                    "password": pwd
-                })
-                http_users.append({
-                    "username": uname,
-                    "password": pwd
-                })
-
-            inbounds_list = [
-                {
-                    "type": "vless",
-                    "tag": "vless-in",
-                    "listen": "127.0.0.1",
-                    "listen_port": 10001,
-                    "users": vless_users,
-                    "transport": {
-                        "type": "ws",
-                        "path": "/vless-ws"
-                    }
-                },
-                {
-                    "type": "trojan",
-                    "tag": "trojan-in",
-                    "listen": "127.0.0.1",
-                    "listen_port": 10002,
-                    "users": trojan_users,
-                    "transport": {
-                        "type": "ws",
-                        "path": "/trojan-ws"
-                    }
-                },
-                {
-                    "type": "vmess",
-                    "tag": "vmess-in",
-                    "listen": "127.0.0.1",
-                    "listen_port": 10003,
-                    "users": vmess_users,
-                    "transport": {
-                        "type": "ws",
-                        "path": "/vmess-ws"
-                    }
-                },
-                {
-                    "type": "shadowsocks",
-                    "tag": "ss-in",
-                    "listen": "::",
-                    "listen_port": 8388,
-                    "method": "aes-128-gcm",
-                    "users": ss_users
+        inbounds_list = [
+            {
+                "type": "vless",
+                "tag": "vless-in",
+                "listen": "127.0.0.1",
+                "listen_port": 10001,
+                "users": vless_users,
+                "transport": {
+                    "type": "ws",
+                    "path": "/vless-ws"
                 }
-            ]
+            },
+            {
+                "type": "trojan",
+                "tag": "trojan-in",
+                "listen": "127.0.0.1",
+                "listen_port": 10002,
+                "users": trojan_users,
+                "transport": {
+                    "type": "ws",
+                    "path": "/trojan-ws"
+                }
+            },
+            {
+                "type": "vmess",
+                "tag": "vmess-in",
+                "listen": "127.0.0.1",
+                "listen_port": 10003,
+                "users": vmess_users,
+                "transport": {
+                    "type": "ws",
+                    "path": "/vmess-ws"
+                }
+            },
+            {
+                "type": "shadowsocks",
+                "tag": "ss-in",
+                "listen": "::",
+                "listen_port": 8388,
+                "method": "aes-128-gcm",
+                "users": ss_users
+            }
+        ]
 
-            if os.path.exists("/etc/ssl/certs/irtouk.uk.crt") and os.path.exists("/etc/ssl/private/irtouk.uk.key"):
-                inbounds_list.append({
-                    "type": "http",
-                    "tag": "https-proxy-in",
-                    "listen": "::",
-                    "listen_port": 8448,
-                    "users": http_users,
-                    "tls": {
-                        "enabled": True,
-                        "server_name": "irtouk.uk",
-                        "certificate_path": "/etc/ssl/certs/irtouk.uk.crt",
-                        "key_path": "/etc/ssl/private/irtouk.uk.key"
-                    }
-                })
+        if os.path.exists("/etc/ssl/certs/irtouk.uk.crt") and os.path.exists("/etc/ssl/private/irtouk.uk.key"):
+            inbounds_list.append({
+                "type": "http",
+                "tag": "https-proxy-in",
+                "listen": "::",
+                "listen_port": 8448,
+                "users": http_users,
+                "tls": {
+                    "enabled": True,
+                    "server_name": "irtouk.uk",
+                    "certificate_path": "/etc/ssl/certs/irtouk.uk.crt",
+                    "key_path": "/etc/ssl/private/irtouk.uk.key"
+                }
+            })
 
-            sing_config = {
-                "log": {
-                    "level": "info",
-                    "timestamp": True
-                },
-                "dns": {
-                    "servers": [
-                        {
-                            "tag": "cf-doh",
-                            "type": "https",
-                            "server": "1.1.1.1",
-                            "path": "/dns-query"
-                        },
-                        {
-                            "tag": "google-doh",
-                            "type": "https",
-                            "server": "8.8.8.8",
-                            "path": "/dns-query"
-                        }
-                    ],
-                    "strategy": "prefer_ipv4"
-                },
-                "inbounds": inbounds_list,
-                "outbounds": [
+        sing_config = {
+            "log": {
+                "level": "info",
+                "timestamp": True
+            },
+            "dns": {
+                "servers": [
                     {
-                        "type": "direct",
-                        "tag": "direct"
+                        "tag": "cf-doh",
+                        "type": "https",
+                        "server": "1.1.1.1",
+                        "path": "/dns-query"
+                    },
+                    {
+                        "tag": "google-doh",
+                        "type": "https",
+                        "server": "8.8.8.8",
+                        "path": "/dns-query"
                     }
                 ],
-                "route": {
-                    "default_domain_resolver": "cf-doh",
-                    "rules": [
-                        {
-                            "action": "sniff"
-                        },
-                        {
-                            "protocol": "dns",
-                            "action": "hijack-dns"
-                        }
-                    ]
+                "strategy": "prefer_ipv4"
+            },
+            "inbounds": inbounds_list,
+            "outbounds": [
+                {
+                    "type": "direct",
+                    "tag": "direct"
                 }
+            ],
+            "route": {
+                "default_domain_resolver": "cf-doh",
+                "rules": [
+                    {
+                        "action": "sniff"
+                    },
+                    {
+                        "protocol": "dns",
+                        "action": "hijack-dns"
+                    }
+                ]
             }
+        }
 
-            os.makedirs(os.path.dirname(cls.CONFIG_PATH), exist_ok=True)
-            with open(cls.CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(sing_config, f, indent=2)
-
-            subprocess.run(["sing-box", "check", "-c", cls.CONFIG_PATH], check=True, timeout=5)
-            subprocess.run(["systemctl", "restart", cls.SERVICE_NAME], check=True, timeout=6)
-        except Exception as e:
-            print(f"[WARN] Failed to sync sing-box users: {e}")
+        directory = os.path.dirname(cls.CONFIG_PATH)
+        os.makedirs(directory, exist_ok=True)
+        payload = json.dumps(sing_config, indent=2).encode("utf-8")
+        with tempfile.NamedTemporaryFile(dir=directory) as candidate:
+            candidate.write(payload)
+            candidate.flush()
+            subprocess.run(["sing-box", "check", "-c", candidate.name], check=True,
+                           capture_output=True, timeout=5)
+        atomic_write(cls.CONFIG_PATH, payload, preserve_owner=True)
+        subprocess.run(["systemctl", "restart", cls.SERVICE_NAME], check=True,
+                       capture_output=True, timeout=6)
 
 
 # ---------------------------------------------------------
@@ -709,42 +801,38 @@ class NginxManager:
 
 class UnifiedUserManager:
     @classmethod
-    def apply_user(cls, username: str, password: str):
-        MitaCLI.apply_user(username, password)
-        try:
-            SshuttleManager.apply_user(username, password)
-        except Exception as e:
-            print(f"[WARN] Failed to apply sshuttle user '{username}': {e}")
-        try:
-            SmtpTunnelManager.apply_user(username, password)
-        except Exception as e:
-            print(f"[WARN] Failed to apply smtp-tunnel user '{username}': {e}")
-        try:
-            SingBoxManager.sync_all_users()
-        except Exception as e:
-            print(f"[WARN] Failed to apply sing-box user '{username}': {e}")
-
-    @classmethod
-    def delete_user(cls, username: str):
+    def sync_user(cls, meta, username):
+        record = meta[username]
+        deleting = record.get("deletion_pending", False)
+        password = None if deleting else protocol_secret(record)
         errors = []
-        try:
-            MitaCLI.delete_user(username)
-        except Exception as e:
-            errors.append(f"Mieru: {e}")
-        try:
-            SshuttleManager.delete_user(username)
-        except Exception as e:
-            errors.append(f"Sshuttle: {e}")
-        try:
-            SmtpTunnelManager.delete_user(username)
-        except Exception as e:
-            errors.append(f"SMTP Tunnel: {e}")
-        try:
-            SingBoxManager.sync_all_users()
-        except Exception as e:
-            errors.append(f"Sing-box: {e}")
+        services = [
+            ("Mieru", MitaCLI.delete_user if deleting else MitaCLI.apply_user,
+             (username,) if deleting else (username, password)),
+        ]
+        if CONFIG["manage_ssh"] and SSH_ACCOUNT.fullmatch(username):
+            services.append(("SSH", SshuttleManager.delete_user if deleting else SshuttleManager.apply_user,
+                             (username, record["id"]) if deleting else (username, password, record["id"])))
+        if os.path.exists(SmtpTunnelManager.CONFIG_PATH):
+            services.append(("SMTP Tunnel", SmtpTunnelManager.delete_user if deleting else SmtpTunnelManager.apply_user,
+                             (username,) if deleting else (username, password)))
+        if shutil.which("sing-box"):
+            services.append(("sing-box", SingBoxManager.sync_all_users, ()))
+        for service, operation, args in services:
+            try:
+                operation(*args)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                errors.append(service)
         if errors:
-            print(f"[WARN] Some deletions had issues: {', '.join(errors)}")
+            record["sync_pending"] = True
+            record["sync_errors"] = errors
+        elif deleting:
+            del meta[username]
+        else:
+            record.pop("sync_pending", None)
+            record.pop("sync_errors", None)
+        save_users_meta(meta)
+        return errors
 
 
 # ---------------------------------------------------------
@@ -757,48 +845,54 @@ SESSIONS_LOCK = threading.Lock()
 # Rate limiting for login attempts (sliding window)
 LOGIN_ATTEMPTS = {}
 LOGIN_ATTEMPTS_LOCK = threading.Lock()
+LOGIN_CACHE_LIMIT = 4096
 MAX_LOGIN_FAILURES = 5
 LOGIN_LOCKOUT_SECONDS = 300  # 5 minutes
 
-def is_login_rate_limited(client_ip: str) -> bool:
-    now = time.time()
+def login_allowed(client_ip: str, username: str) -> bool:
+    now = time.monotonic()
+    keys = (("ip", client_ip), ("account", username.casefold()[:128]))
     with LOGIN_ATTEMPTS_LOCK:
-        attempts = LOGIN_ATTEMPTS.get(client_ip, [])
-        recent = [t for t in attempts if now - t < LOGIN_LOCKOUT_SECONDS]
-        LOGIN_ATTEMPTS[client_ip] = recent
-        return len(recent) >= MAX_LOGIN_FAILURES
+        for key, attempts in list(LOGIN_ATTEMPTS.items()):
+            if not attempts or attempts[-1] <= now - LOGIN_LOCKOUT_SECONDS:
+                del LOGIN_ATTEMPTS[key]
+        if len(LOGIN_ATTEMPTS) > LOGIN_CACHE_LIMIT - len(keys):
+            return False
+        windows = [
+            [attempt for attempt in LOGIN_ATTEMPTS.get(key, []) if attempt > now - LOGIN_LOCKOUT_SECONDS]
+            for key in keys
+        ]
+        if any(len(attempts) >= MAX_LOGIN_FAILURES for attempts in windows):
+            return False
+        for key, attempts in zip(keys, windows):
+            LOGIN_ATTEMPTS[key] = attempts + [now]
+        return True
 
-def record_login_failure(client_ip: str):
-    now = time.time()
-    with LOGIN_ATTEMPTS_LOCK:
-        attempts = LOGIN_ATTEMPTS.get(client_ip, [])
-        recent = [t for t in attempts if now - t < LOGIN_LOCKOUT_SECONDS]
-        recent.append(now)
-        LOGIN_ATTEMPTS[client_ip] = recent
 
-def record_login_success(client_ip: str):
+def record_login_success(client_ip: str, username: str):
     with LOGIN_ATTEMPTS_LOCK:
-        if client_ip in LOGIN_ATTEMPTS:
-            del LOGIN_ATTEMPTS[client_ip]
+        LOGIN_ATTEMPTS.pop(("ip", client_ip), None)
+        LOGIN_ATTEMPTS.pop(("account", username.casefold()[:128]), None)
+
 
 def create_session(username: str) -> str:
     token = secrets.token_hex(24)
     expires = time.time() + (CONFIG.get("session_timeout_days", 7) * 86400)
     with SESSIONS_LOCK:
-        SESSIONS[token] = {"user": username, "expires_at": expires}
+        for old_token, session in list(SESSIONS.items()):
+            if session["expires_at"] <= time.time():
+                del SESSIONS[old_token]
+        SESSIONS[token] = {"user": username, "expires_at": expires, "csrf": secrets.token_urlsafe(32)}
     return token
 
-def validate_session(token: str) -> bool:
-    if not token:
-        return False
+def get_session(token: str):
     with SESSIONS_LOCK:
-        sess = SESSIONS.get(token)
-        if not sess:
-            return False
-        if time.time() > sess["expires_at"]:
+        session = SESSIONS.get(token)
+        if session and time.time() >= session["expires_at"]:
             del SESSIONS[token]
-            return False
-        return True
+            return None
+        return session
+
 
 def destroy_session(token: str):
     with SESSIONS_LOCK:
@@ -812,106 +906,50 @@ def get_server_ip() -> str:
     return "irtouk.uk"
 
 def get_panel_path() -> str:
-    p = (CONFIG.get("panel_path") or "/portal").strip()
-    if not p.startswith("/"):
-        p = "/" + p
-    p = p.rstrip("/")
-    if not p or p == "/":
-        p = "/portal"
-    return p
+    return (CONFIG.get("panel_path") or "/portal").rstrip("/")
+
+
+def validate_runtime_config():
+    origin = urllib.parse.urlsplit(public_origin())
+    if (origin.scheme not in ("https", "http") or not origin.hostname or origin.username is not None
+            or origin.path or origin.query or origin.fragment
+            or (origin.scheme == "http" and origin.hostname not in ("localhost", "127.0.0.1"))):
+        raise ValueError("public_origin must be an HTTPS origin or local loopback HTTP origin.")
+    if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", get_server_ip()):
+        raise ValueError("Invalid server_host_override.")
+    if not valid_panel_path(get_panel_path()):
+        raise ValueError("Invalid panel_path.")
+    for network in CONFIG["trusted_proxies"]:
+        ipaddress.ip_network(network)
+
+
+def valid_panel_path(panel):
+    return isinstance(panel, str) and bool(re.fullmatch(r"/[A-Za-z0-9_-]{1,80}", panel)) and panel not in {
+        "/sub", "/api", "/login", "/panel", "/server",
+    }
+
+
+def smtp_client_config(username, password, server_host):
+    return yaml.safe_dump({
+        "client": {
+            "server_host": server_host, "server_port": 587, "username": username,
+            "secret": password, "socks_port": 1080, "socks_host": "127.0.0.1",
+        },
+        "stealth": {"min_delay_ms": 50, "max_delay_ms": 500},
+    }, sort_keys=False)
 
 
 # ---------------------------------------------------------
 # Client Configuration Generators (All Inbounds & Subscriptions)
 # ---------------------------------------------------------
 
-def generate_client_configs(username: str, password: str, mita_cfg: dict, server_host: str) -> dict:
-    mtu = mita_cfg.get("mtu", 1400)
+def generate_client_configs(username: str, record: dict, mita_cfg: dict, server_host: str) -> dict:
+    password = protocol_secret(record)
     port_bindings = mita_cfg.get("portBindings", [])
-    user_esc = urllib.parse.quote(username, safe="")
-    pwd_esc = urllib.parse.quote(password, safe="")
-    user_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{username}@{server_host}"))
-
-    # 1. VLESS (WebSocket + TLS via Port 443)
-    vless_link = f"vless://{user_uuid}@{server_host}:443?encryption=none&security=tls&sni={server_host}&type=ws&host={server_host}&path=%2Fvless-ws#irtouk-{username}-VLESS"
-
-    # 2. Trojan (WebSocket + TLS via Port 443)
-    trojan_link = f"trojan://{pwd_esc}@{server_host}:443?security=tls&sni={server_host}&type=ws&host={server_host}&path=%2Ftrojan-ws#irtouk-{username}-Trojan"
-
-    # 3. VMess (WebSocket + TLS via Port 443)
-    vmess_obj = {
-        "v": "2",
-        "ps": f"irtouk-{username}-VMess",
-        "add": server_host,
-        "port": 443,
-        "id": user_uuid,
-        "aid": 0,
-        "scy": "auto",
-        "net": "ws",
-        "type": "none",
-        "host": server_host,
-        "path": "/vmess-ws",
-        "tls": "tls",
-        "sni": server_host
-    }
-    vmess_link = "vmess://" + base64.b64encode(json.dumps(vmess_obj).encode("utf-8")).decode("utf-8")
-
-    # 4. Shadowsocks (Port 8388, aes-128-gcm)
-    ss_token = base64.b64encode(f"aes-128-gcm:{password}".encode("utf-8")).decode("utf-8")
-    ss_link = f"ss://{ss_token}@{server_host}:8388#irtouk-{username}-Shadowsocks"
-
-    # 5. SSH Links (Ports 22 & 2222)
-    ssh_link_22 = f"ssh://{user_esc}:{pwd_esc}@{server_host}:22#irtouk-{username}-SSH-22"
-    ssh_link_2222 = f"ssh://{user_esc}:{pwd_esc}@{server_host}:2222#irtouk-{username}-SSH-2222"
-
-    # 6. HTTP Injector & NPV Tunnel Info
-    http_injector_info = {
-        "host": server_host,
-        "port_ssh": 22,
-        "port_ssl": 2222,
-        "username": username,
-        "password": password,
-        "sni": server_host,
-        "payload": f"CONNECT [host_port] HTTP/1.1[crlf]Host: {server_host}[crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
-    }
-
-    # 7. Mieru Links (Combined, TCP, UDP)
-    params = [("profile", "default"), ("mtu", str(mtu))]
-    for pb in port_bindings:
-        port_val = pb.get("portRange") or pb.get("port")
-        proto = pb.get("protocol", "TCP")
-        if port_val:
-            params.append(("port", str(port_val)))
-            params.append(("protocol", proto))
-    query_str = "&".join(f"{k}={v}" for k, v in params)
-    simple_link = f"mierus://{user_esc}:{pwd_esc}@{server_host}?{query_str}"
-
-    tcp_params = [("profile", "default"), ("mtu", str(mtu))]
-    for pb in port_bindings:
-        if pb.get("protocol") == "TCP":
-            tcp_params.append(("port", str(pb.get("portRange") or pb.get("port"))))
-            tcp_params.append(("protocol", "TCP"))
-    simple_link_tcp = f"mierus://{user_esc}:{pwd_esc}@{server_host}?{'&'.join(f'{k}={v}' for k, v in tcp_params)}"
-
-    udp_params = [("profile", "default"), ("mtu", str(mtu))]
-    for pb in port_bindings:
-        if pb.get("protocol") == "UDP":
-            udp_params.append(("port", str(pb.get("portRange") or pb.get("port"))))
-            udp_params.append(("protocol", "UDP"))
-    simple_link_udp = f"mierus://{user_esc}:{pwd_esc}@{server_host}?{'&'.join(f'{k}={v}' for k, v in udp_params)}"
-
-    # All URIs for general multi-client delivery
-    all_uris = [
-        vless_link,
-        trojan_link,
-        vmess_link,
-        ss_link,
-        ssh_link_22,
-        ssh_link_2222,
-        simple_link,
-        simple_link_tcp,
-        simple_link_udp
-    ]
+    user_uuid = protocol_uuid(record)
+    yaml_password = json.dumps(password, ensure_ascii=False)
+    yaml_username = json.dumps(username, ensure_ascii=False)
+    label = record["id"][:8]
 
     # 8. Clash.Meta / Mihomo YAML snippet (Multi-Protocol!)
     clash_proxies = []
@@ -922,7 +960,7 @@ def generate_client_configs(username: str, password: str, mita_cfg: dict, server
         proto = pb.get("protocol", "TCP")
         port_range = pb.get("portRange")
         port_single = pb.get("port")
-        proxy_name = f"irtouk-{username}-Mieru-{proto}"
+        proxy_name = f"smartiway-{label}-Mieru-{proto}"
         proxy_names.append(proxy_name)
         
         yaml_lines = [
@@ -937,14 +975,14 @@ def generate_client_configs(username: str, password: str, mita_cfg: dict, server
         yaml_lines.extend([
             f"    transport: {proto}",
             f"    udp: true",
-            f"    username: \"{username}\"",
-            f"    password: \"{password}\"",
+            f"    username: {yaml_username}",
+            f"    password: {yaml_password}",
             f"    multiplexing: MULTIPLEXING_HIGH"
         ])
         clash_proxies.append("\n".join(yaml_lines))
 
     # VLESS proxy in Clash
-    p_vless = f"irtouk-{username}-VLESS"
+    p_vless = f"smartiway-{label}-VLESS"
     proxy_names.append(p_vless)
     clash_proxies.append(f"""  - name: "{p_vless}"
     type: vless
@@ -961,13 +999,13 @@ def generate_client_configs(username: str, password: str, mita_cfg: dict, server
         Host: "{server_host}" """)
 
     # Trojan proxy in Clash
-    p_trojan = f"irtouk-{username}-Trojan"
+    p_trojan = f"smartiway-{label}-Trojan"
     proxy_names.append(p_trojan)
     clash_proxies.append(f"""  - name: "{p_trojan}"
     type: trojan
     server: "{server_host}"
     port: 443
-    password: "{password}"
+    password: {yaml_password}
     udp: true
     sni: "{server_host}"
     network: ws
@@ -977,19 +1015,19 @@ def generate_client_configs(username: str, password: str, mita_cfg: dict, server
         Host: "{server_host}" """)
 
     # Shadowsocks proxy in Clash
-    p_ss = f"irtouk-{username}-Shadowsocks"
+    p_ss = f"smartiway-{label}-Shadowsocks"
     proxy_names.append(p_ss)
     clash_proxies.append(f"""  - name: "{p_ss}"
     type: ss
     server: "{server_host}"
     port: 8388
     cipher: aes-128-gcm
-    password: "{password}"
+    password: {yaml_password}
     udp: true """)
 
     group_proxies = "\n".join(f"      - \"{p}\"" for p in proxy_names)
     clash_yaml = f"""# ========================================================
-# Universal Anti-Leak Subscription Profile for {username}
+# SmartiWay subscription profile
 # Server: {server_host}
 # Protocols: Mieru, VLESS, Trojan, Shadowsocks, SSH
 # ========================================================
@@ -1072,41 +1110,37 @@ rules:
         "loggingLevel": "INFO"
     }
 
-    # 10. Sshuttle Client Commands
-    sshuttle_cmd_22 = f"sshuttle -r {username}:{password}@{server_host}:22 0.0.0.0/0 -v --dns"
-    sshuttle_cmd_2222 = f"sshuttle -r {username}:{password}@{server_host}:2222 0.0.0.0/0 -v --dns"
-    sshuttle_interactive = f"sshuttle -r {username}@{server_host}:22 0.0.0.0/0 -v --dns"
+    sshuttle_cmd_22 = f"sshuttle -r {shlex.quote(username + '@' + server_host + ':22')} 0.0.0.0/0 -v --dns"
+    sshuttle_cmd_2222 = f"sshuttle -r {shlex.quote(username + '@' + server_host + ':2222')} 0.0.0.0/0 -v --dns"
 
-    # 11. SMTP Tunnel Proxy Config
-    smtp_client_yaml = f"""# SMTP Tunnel Client Configuration (x011/smtp-tunnel-proxy)
-client:
-  server_host: "{server_host}"
-  server_port: 587
-  username: "{username}"
-  secret: "{password}"
-  socks_port: 1080
-  socks_host: "127.0.0.1"
-
-stealth:
-  min_delay_ms: 50
-  max_delay_ms: 500
-"""
+    smtp_client_yaml = smtp_client_config(username, password, server_host)
     smtp_run_cmd = "python3 client.py -c config.yaml"
 
-    meta_dict = load_users_meta()
-    sub_tok = meta_dict.get(username, {}).get("sub_token", "")
-    token_qs = f"?token={sub_tok}" if sub_tok else ""
-    token_and = f"&token={sub_tok}" if sub_tok else ""
+    sub_path = "/sub/" + subscription_token(record) if "subscription_ciphertext" in record else ""
+    sub_url = public_origin() + sub_path if sub_path else ""
 
-    # 12. Unified Subscription URLs & One-Click Imports
-    sub_url = f"https://{server_host}/sub/{username}{token_qs}"
-    sub_clash_url = f"https://{server_host}/sub/{username}?format=clash{token_and}"
-    sub_base64_url = f"https://{server_host}/sub/{username}?format=base64{token_and}"
-    clash_import = f"clash://install-config?url={urllib.parse.quote(sub_clash_url, safe='')}&name={urllib.parse.quote(f'irtouk-{username}', safe='')}"
-    shadowrocket_import = f"sub://{base64.b64encode(sub_base64_url.encode('utf-8')).decode('utf-8')}"
-
-    # 13. Standard HTTPS CONNECT Proxy (Port 8448 TLS)
-    https_proxy_link = f"https://{user_esc}:{pwd_esc}@{server_host}:8448#irtouk-{username}-HTTPS"
+    http_injector_info = {
+        "host": server_host, "port_ssh": 22, "port_ssl": 2222,
+        "username": username, "password": password, "sni": server_host,
+        "payload": (
+            f"CONNECT [host_port] HTTP/1.1[crlf]Host: {server_host}[crlf]"
+            "Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
+        ),
+    }
+    transport = {"type": "ws", "headers": {"Host": server_host}}
+    tls = {"enabled": True, "server_name": server_host}
+    singbox_outbounds = [
+        {"type": "vless", "tag": "vless", "server": server_host, "server_port": 443,
+         "uuid": user_uuid, "tls": tls, "transport": {**transport, "path": "/vless-ws"}},
+        {"type": "vmess", "tag": "vmess", "server": server_host, "server_port": 443,
+         "uuid": user_uuid, "security": "auto", "tls": tls, "transport": {**transport, "path": "/vmess-ws"}},
+        {"type": "trojan", "tag": "trojan", "server": server_host, "server_port": 443,
+         "password": password, "tls": tls, "transport": {**transport, "path": "/trojan-ws"}},
+        {"type": "shadowsocks", "tag": "shadowsocks", "server": server_host, "server_port": 8388,
+         "method": "aes-128-gcm", "password": password},
+        {"type": "http", "tag": "https-proxy", "server": server_host, "server_port": 8448,
+         "username": username, "password": password, "tls": tls},
+    ]
 
     # 14. Official WhatsApp Proxy (Ports 8443 TLS Chat, 5222 TCP Chat, 8199 Media)
     wa_link_tls = f"https://wa.me/proxy?host={server_host}&chatPort=8443&mediaPort=8199&chatTLS=true"
@@ -1117,15 +1151,7 @@ stealth:
         "password": password,
         "uuid": user_uuid,
         "server_host": server_host,
-        # Multi-Protocol URIs
-        "vless_link": vless_link,
-        "trojan_link": trojan_link,
-        "vmess_link": vmess_link,
-        "ss_link": ss_link,
-        "https_proxy_link": https_proxy_link,
-        "ssh_link_22": ssh_link_22,
-        "ssh_link_2222": ssh_link_2222,
-        "all_uris": all_uris + [https_proxy_link],
+        "singbox_json": json.dumps({"outbounds": singbox_outbounds}, indent=4),
         # WhatsApp Proxy
         "whatsapp_proxy": {
             "host": server_host,
@@ -1141,22 +1167,14 @@ stealth:
         # Subscription
         "subscription": {
             "url": sub_url,
-            "clash_url": sub_clash_url,
-            "base64_url": sub_base64_url,
-            "clash_import": clash_import,
-            "shadowrocket_import": shadowrocket_import
+            "clash_url": sub_url + "?format=clash" if sub_url else "",
         },
-        # Mieru
-        "simple_link": simple_link,
-        "simple_link_tcp": simple_link_tcp,
-        "simple_link_udp": simple_link_udp,
         "clash_yaml": clash_yaml,
         "client_json": json.dumps(client_json, indent=4),
         # sshuttle
         "sshuttle": {
             "cmd_22": sshuttle_cmd_22,
             "cmd_2222": sshuttle_cmd_2222,
-            "cmd_interactive": sshuttle_interactive,
             "server_host": server_host,
             "ports": [22, 2222]
         },
@@ -1166,7 +1184,7 @@ stealth:
             "run_cmd": smtp_run_cmd,
             "server_port": 587,
             "socks_proxy": "127.0.0.1:1080",
-            "download_url": f"/api/smtp-tunnel/package/{username}{token_qs}"
+            "download_url": sub_path + "/package" if sub_path else ""
         }
     }
 
@@ -1176,7 +1194,7 @@ stealth:
 # ---------------------------------------------------------
 
 def render_nginx_gateway_page(server_host: str) -> str:
-    panel_path = get_panel_path()
+    server_host = html.escape(server_host)
     return f"""<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -1186,7 +1204,7 @@ def render_nginx_gateway_page(server_host: str) -> str:
   <meta name="referrer" content="no-referrer">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23059669'/%3E%3Ctext x='32' y='45' font-size='34' font-family='sans-serif' font-weight='bold' fill='%23ffffff' text-anchor='middle'%3EN%3C/text%3E%3C/svg%3E">
   <title>Welcome to nginx! &bull; {server_host}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/panel.css">
   <style>
     body {{
       background: radial-gradient(circle at top, #0f172a 0%, #020617 100%);
@@ -1268,7 +1286,7 @@ def render_nginx_gateway_page(server_host: str) -> str:
       const userEl = document.getElementById('gw-user');
       const passEl = document.getElementById('gw-pass');
       const username = userEl ? userEl.value.trim() : '';
-      const password = passEl ? passEl.value.trim() : '';
+      const password = passEl ? passEl.value : '';
       if (passEl) passEl.value = '';
       errEl.classList.add('hidden');
       btn.disabled = true;
@@ -1281,7 +1299,7 @@ def render_nginx_gateway_page(server_host: str) -> str:
         }});
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Authentication failed');
-        window.location.href = '{panel_path}';
+        window.location.href = data.panel_path;
       }} catch (err) {{
         errEl.textContent = err.message;
         errEl.classList.remove('hidden');
@@ -1298,601 +1316,36 @@ def render_nginx_gateway_page(server_host: str) -> str:
 # Standalone Subscription Web Hub Template
 # ---------------------------------------------------------
 
-def render_subscription_page(username: str, configs: dict, stats: dict, server_host: str, u_meta: dict) -> str:
-    sub = configs.get("subscription", {})
-    sub_url = sub.get("url", f"https://{server_host}/sub/{username}")
-    clash_import = sub.get("clash_import", "")
-    shadowrocket_import = sub.get("shadowrocket_import", "")
-    
-    last_active = stats.get("lastActive", "Never")
-    d1 = stats.get("1DayDown", "0 B")
-    u1 = stats.get("1DayUp", "0 B")
-    d30 = stats.get("30DaysDown", "0 B")
-    u30 = stats.get("30DaysUp", "0 B")
-
-    vless = configs.get("vless_link", "")
-    trojan = configs.get("trojan_link", "")
-    vmess = configs.get("vmess_link", "")
-    ss = configs.get("ss_link", "")
-    https_proxy = configs.get("https_proxy_link", "")
-    ssh_22 = configs.get("ssh_link_22", "")
-    ssh_2222 = configs.get("ssh_link_2222", "")
-    http_inj = configs.get("http_injector", {})
-    wa = configs.get("whatsapp_proxy", {})
-    wa_link = wa.get("wa_link", f"https://wa.me/proxy?host={server_host}&chatPort=8443&mediaPort=8199&chatTLS=true")
-    
-    return f"""<!DOCTYPE html>
-<html lang="en" class="dark">
+def render_subscription_page(configs: dict, download_path: str) -> str:
+    url = html.escape(configs["subscription"]["url"], quote=True)
+    package = html.escape(download_path, quote=True)
+    return f"""<!doctype html>
+<html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="referrer" content="no-referrer">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
-  <title>Universal Subscription &bull; {username}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {{
-      darkMode: 'class',
-      theme: {{
-        extend: {{
-          colors: {{
-            brand: {{ 500: '#3b82f6', 600: '#2563eb' }}
-          }}
-        }}
-      }}
-    }}
-  </script>
-  <script src="/qrcode.min.js?v=4.0"></script>
-  <style>
-    :root {{
-      --bg: #030712;
-      --card-bg: rgba(17, 24, 39, 0.85);
-      --card-border: rgba(55, 65, 81, 0.6);
-      --text-main: #f8fafc;
-      --text-muted: #94a3b8;
-      --code-bg: #090d16;
-      --code-border: #1f2937;
-      --code-color: #38bdf8;
-    }}
-    html.light {{
-      --bg: #f1f5f9;
-      --card-bg: #ffffff;
-      --card-border: #cbd5e1;
-      --text-main: #0f172a;
-      --text-muted: #475569;
-      --code-bg: #f8fafc;
-      --code-border: #cbd5e1;
-      --code-color: #0369a1;
-    }}
-    * {{
-      -webkit-tap-highlight-color: transparent;
-    }}
-    body {{
-      background-color: var(--bg);
-      color: var(--text-main);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      transition: background-color 0.2s ease, color 0.2s ease;
-    }}
-    button, a {{
-      touch-action: manipulation;
-      cursor: pointer;
-    }}
-    .glass-box {{
-      background: var(--card-bg);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border: 1px solid var(--card-border);
-      box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.25);
-    }}
-    .code-box {{
-      background: var(--code-bg);
-      border: 1px solid var(--code-border);
-      border-radius: 0.75rem;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: var(--code-color);
-      word-break: break-all;
-    }}
-    .tab-btn {{
-      padding: 0.55rem 0.875rem;
-      font-size: 0.75rem;
-      font-weight: 600;
-      white-space: nowrap;
-      border-bottom: 2px solid transparent;
-      color: var(--text-muted);
-      transition: all 0.15s ease;
-    }}
-    .tab-active {{
-      color: #3b82f6 !important;
-      border-bottom-color: #3b82f6 !important;
-    }}
-    html.light .text-white,
-    html.light .text-slate-200 {{
-      color: #0f172a !important;
-    }}
-    html.light .text-slate-400 {{
-      color: #475569 !important;
-    }}
-    html.light .bg-slate-900\\/40,
-    html.light .bg-slate-900\\/60,
-    html.light .bg-slate-800,
-    html.light .bg-slate-800\\/80 {{
-      background-color: #f8fafc !important;
-      color: #0f172a !important;
-    }}
-    html.light .border-slate-800\\/40,
-    html.light .border-slate-800\\/60,
-    html.light .border-slate-800\\/80,
-    html.light .border-slate-700 {{
-      border-color: #cbd5e1 !important;
-    }}
-    .no-scrollbar::-webkit-scrollbar {{ display: none; }}
-    .no-scrollbar {{ -ms-overflow-style: none; scrollbar-width: none; }}
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmartiWay subscription</title>
+  <link rel="stylesheet" href="/panel.css">
 </head>
-<body class="min-h-screen p-3 sm:p-6 md:p-8 flex flex-col items-center">
-
-  <div class="w-full max-w-3xl space-y-4 sm:space-y-6">
-    
-    <!-- Top Bar & Theme Toggle -->
-    <div class="flex items-center justify-between px-1">
-      <div class="flex items-center gap-2">
-        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
-        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Client Access Portal &bull; 0% DNS Leak</span>
-      </div>
-      <button type="button" onclick="toggleTheme()" class="px-3 py-1.5 rounded-xl glass-box text-amber-400 hover:opacity-80 transition flex items-center gap-1.5 text-xs font-medium" title="Switch Theme">
-        <span id="theme-btn-icon">☀️</span>
-        <span id="theme-btn-label">Theme</span>
-      </button>
-    </div>
-
-    <!-- Header Card -->
-    <div class="glass-box rounded-2xl p-4 sm:p-6 relative overflow-hidden">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div class="flex items-center gap-3.5">
-          <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white font-bold text-xl sm:text-2xl shadow-lg shadow-blue-500/25 shrink-0">
-            {username[:1].upper()}
-          </div>
-          <div>
-            <div class="flex items-center gap-2">
-              <h1 class="text-lg sm:text-xl font-bold tracking-tight">{username}</h1>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">ACTIVE</span>
-            </div>
-            <p class="text-xs text-slate-400 mt-0.5">Universal Subscription &bull; <span class="font-mono">{server_host}</span></p>
-          </div>
-        </div>
-
-        <div class="flex sm:flex-col items-center sm:items-end justify-between border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-800/40">
-          <span class="text-[11px] text-slate-400">Last Active</span>
-          <span class="text-xs font-mono text-emerald-400 font-semibold">{last_active}</span>
-        </div>
-      </div>
-
-      <!-- Protocol Support Badges -->
-      <div class="flex flex-wrap gap-1.5 mt-4 pt-3 border-t border-slate-800/60 text-[10px] font-medium">
-        <span class="px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20">VLESS TLS</span>
-        <span class="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Trojan TLS</span>
-        <span class="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 border border-amber-500/20">Shadowsocks</span>
-        <span class="px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-400 border border-purple-500/20">VMess</span>
-        <span class="px-2 py-0.5 rounded-md bg-teal-500/10 text-teal-400 border border-teal-500/20">HTTPS Proxy 8448</span>
-        <span class="px-2 py-0.5 rounded-md bg-green-500/10 text-green-400 border border-green-500/20">WhatsApp Proxy</span>
-        <span class="px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">SSH 22 & 2222</span>
-        <span class="px-2 py-0.5 rounded-md bg-rose-500/10 text-rose-400 border border-rose-500/20">Mieru</span>
-        <span class="px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">SMTP Tunnel</span>
-      </div>
-
-      <!-- Traffic Usage Row -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
-        <div class="p-2.5 bg-slate-900/40 rounded-xl border border-slate-800/60">
-          <div class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Today Down</div>
-          <div class="text-xs sm:text-sm font-bold font-mono mt-0.5">{d1}</div>
-        </div>
-        <div class="p-2.5 bg-slate-900/40 rounded-xl border border-slate-800/60">
-          <div class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Today Up</div>
-          <div class="text-xs sm:text-sm font-bold font-mono mt-0.5">{u1}</div>
-        </div>
-        <div class="p-2.5 bg-slate-900/40 rounded-xl border border-slate-800/60">
-          <div class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">30D Down</div>
-          <div class="text-xs sm:text-sm font-bold font-mono text-emerald-400 mt-0.5">{d30}</div>
-        </div>
-        <div class="p-2.5 bg-slate-900/40 rounded-xl border border-slate-800/60">
-          <div class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">30D Up</div>
-          <div class="text-xs sm:text-sm font-bold font-mono text-blue-400 mt-0.5">{u30}</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Universal Subscription Card -->
-    <div class="glass-box rounded-2xl p-4 sm:p-6 space-y-4">
-      <div>
-        <div class="flex items-center gap-2 mb-1">
-          <span class="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse"></span>
-          <h2 class="text-sm font-bold uppercase tracking-wider">Single Universal Subscription Link</h2>
-        </div>
-        <p class="text-xs text-slate-400">Delivers all protocols to <b>Shadowrocket, Incy, Happ, Clash, Karing, v2box, Streisand</b> automatically.</p>
-      </div>
-
-      <div class="flex items-stretch gap-2">
-        <input id="sub-url-input" type="text" readonly value="{sub_url}" class="flex-1 min-w-0 px-3 py-2.5 code-box text-xs font-mono focus:outline-none select-all">
-        <button type="button" onclick="copyFromEl('sub-url-input', 'Universal subscription URL copied!')" class="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow-md transition shrink-0">
-          Copy
-        </button>
-      </div>
-
-      <!-- 1-Click Launch Buttons -->
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <a href="{clash_import}" class="py-2.5 px-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-semibold shadow-md flex items-center justify-center gap-1.5 transition text-center">
-          <span>⚡ Import to Clash / Mihomo</span>
-        </a>
-
-        <a href="{shadowrocket_import}" class="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold shadow-md flex items-center justify-center gap-1.5 transition text-center border border-slate-700">
-          <span>🚀 Import to Shadowrocket</span>
-        </a>
-
-        <button type="button" onclick="toggleQR()" class="py-2.5 px-3 bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition">
-          <span>📱 Show Mobile QR Code</span>
-        </button>
-      </div>
-
-      <!-- QR Code Container -->
-      <div id="qr-box" class="hidden pt-3 border-t border-slate-800/60 text-center">
-        <div id="sub-qr-code" class="inline-block p-3 bg-white rounded-xl shadow-xl mx-auto"></div>
-        <p class="text-[11px] text-slate-400 mt-2">Scan in camera or app scanner (Shadowrocket, Karing, Happ, NekoBox)</p>
-      </div>
-    </div>
-
-    <!-- Multi-Protocol Details Card -->
-    <div class="glass-box rounded-2xl p-4 sm:p-6 space-y-4">
-      <div class="border-b border-slate-800/60 pb-3 flex items-center justify-between">
-        <h3 class="text-xs sm:text-sm font-bold uppercase tracking-wider">Protocol Endpoints & App Settings</h3>
-      </div>
-
-      <!-- Scrollable Tabs Navigation -->
-      <div class="flex border-b border-slate-800/60 text-xs overflow-x-auto no-scrollbar gap-1">
-        <button type="button" id="p-tab-btn-multi" onclick="showPTab('multi')" class="tab-btn tab-active">🚀 VLESS / Trojan / HTTPS</button>
-        <button type="button" id="p-tab-btn-whatsapp" onclick="showPTab('whatsapp')" class="tab-btn">💬 WhatsApp Proxy</button>
-        <button type="button" id="p-tab-btn-tunnel" onclick="showPTab('tunnel')" class="tab-btn">📱 HTTP Injector & NPV</button>
-        <button type="button" id="p-tab-btn-clash" onclick="showPTab('clash')" class="tab-btn">⚡ Clash YAML</button>
-        <button type="button" id="p-tab-btn-mieru" onclick="showPTab('mieru')" class="tab-btn">⚙️ Mieru</button>
-        <button type="button" id="p-tab-btn-sshuttle" onclick="showPTab('sshuttle')" class="tab-btn">💻 sshuttle</button>
-        <button type="button" id="p-tab-btn-smtp" onclick="showPTab('smtp')" class="tab-btn">✉️ SMTP Tunnel</button>
-      </div>
-
-      <!-- Tab 1: Multi-Protocol Links -->
-      <div id="p-tab-multi" class="space-y-3.5">
-        <p class="text-xs text-slate-400">All protocols ready to copy or import directly into your favorite client.</p>
-
-        <!-- VLESS -->
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="font-semibold text-emerald-400">VLESS + WebSocket + TLS (Port 443)</span>
-            <button type="button" onclick="copyFromEl('el-vless', 'VLESS link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy Link</button>
-          </div>
-          <div id="el-vless" class="code-box p-2.5 text-xs truncate select-all">{vless}</div>
-        </div>
-
-        <!-- Trojan -->
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="font-semibold text-cyan-400">Trojan + WebSocket + TLS (Port 443)</span>
-            <button type="button" onclick="copyFromEl('el-trojan', 'Trojan link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy Link</button>
-          </div>
-          <div id="el-trojan" class="code-box p-2.5 text-xs truncate select-all">{trojan}</div>
-        </div>
-
-        <!-- VMess -->
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="font-semibold text-purple-400">VMess + WebSocket + TLS (Port 443)</span>
-            <button type="button" onclick="copyFromEl('el-vmess', 'VMess link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy Link</button>
-          </div>
-          <div id="el-vmess" class="code-box p-2.5 text-xs truncate select-all">{vmess}</div>
-        </div>
-
-        <!-- Standard HTTPS Proxy -->
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="font-semibold text-teal-400">HTTPS CONNECT Proxy + TLS (Port 8448)</span>
-            <button type="button" onclick="copyFromEl('el-https', 'HTTPS Proxy link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy Link</button>
-          </div>
-          <div id="el-https" class="code-box p-2.5 text-xs truncate select-all">{https_proxy}</div>
-        </div>
-
-        <!-- Shadowsocks -->
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="font-semibold text-amber-400">Shadowsocks AES-128-GCM (Port 8388)</span>
-            <button type="button" onclick="copyFromEl('el-ss', 'Shadowsocks link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy Link</button>
-          </div>
-          <div id="el-ss" class="code-box p-2.5 text-xs truncate select-all">{ss}</div>
-        </div>
-
-        <!-- SSH Links -->
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="font-semibold text-blue-400">SSH Tunnel Links (Ports 22 & 2222)</span>
-            <button type="button" onclick="copyFromEl('el-ssh22', 'SSH Port 22 link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy Link</button>
-          </div>
-          <div id="el-ssh22" class="code-box p-2.5 text-xs truncate select-all">{ssh_22}</div>
-        </div>
-      </div>
-
-      <!-- Tab 1.5: WhatsApp Proxy -->
-      <div id="p-tab-whatsapp" class="hidden space-y-4">
-        <div class="p-3 bg-emerald-950/30 rounded-xl border border-emerald-500/30 text-xs space-y-1">
-          <div class="font-bold text-emerald-400">Official WhatsApp Proxy (TLS Chat & Media Relay)</div>
-          <p class="text-slate-300">Connect directly inside WhatsApp &rarr; Settings &rarr; Storage and Data &rarr; Proxy, or tap the 1-click button below.</p>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-          <div class="p-3 bg-slate-900/40 rounded-xl border border-slate-800/60">
-            <div class="text-[10px] text-slate-400 uppercase font-bold">Proxy Host</div>
-            <div class="font-mono text-emerald-400 font-bold mt-0.5 select-all">{server_host}</div>
-          </div>
-          <div class="p-3 bg-slate-900/40 rounded-xl border border-slate-800/60">
-            <div class="text-[10px] text-slate-400 uppercase font-bold">Chat Port (TLS)</div>
-            <div class="font-mono text-white font-bold mt-0.5">8443 <span class="text-emerald-400 text-[10px]">(TLS ON)</span> / 5222</div>
-          </div>
-          <div class="p-3 bg-slate-900/40 rounded-xl border border-slate-800/60">
-            <div class="text-[10px] text-slate-400 uppercase font-bold">Media Port</div>
-            <div class="font-mono text-white font-bold mt-0.5">8199</div>
-          </div>
-        </div>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-slate-400 font-semibold">WhatsApp Deep Link:</span>
-            <button type="button" onclick="copyFromEl('el-wa-link', 'WhatsApp Proxy link copied!')" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 text-emerald-400 font-semibold">Copy Link</button>
-          </div>
-          <div id="el-wa-link" class="code-box p-2.5 text-xs select-all">{wa_link}</div>
-        </div>
-
-        <div class="flex justify-center">
-          <a href="{wa_link}" target="_blank" rel="noopener noreferrer" class="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold shadow-lg transition text-center">
-            💬 1-Click Connect in WhatsApp
-          </a>
-        </div>
-      </div>
-
-      <!-- Tab 2: HTTP Injector & NPV Tunnel -->
-      <div id="p-tab-tunnel" class="hidden space-y-4">
-        <div class="p-3 bg-slate-900/60 rounded-xl border border-slate-800/80 text-xs space-y-1.5">
-          <div class="font-bold text-white">SSH Tunnel Settings for HTTP Injector & NPV Tunnel</div>
-          <p class="text-slate-400">Supports Direct SSH, SSL/TLS Tunnel, and Custom WebSocket Payloads.</p>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div class="p-3 bg-slate-900/40 rounded-xl border border-slate-800/60 space-y-1">
-            <div class="text-[10px] text-slate-400 uppercase font-bold">SSH Host / IP</div>
-            <div class="font-mono text-emerald-400 font-bold select-all flex items-center justify-between">
-              <span id="el-inj-host">{server_host}</span>
-              <button type="button" onclick="copyFromEl('el-inj-host', 'Host copied!')" class="px-2 py-0.5 rounded bg-blue-600/20 text-blue-400 text-[11px] font-semibold">Copy</button>
-            </div>
-          </div>
-
-          <div class="p-3 bg-slate-900/40 rounded-xl border border-slate-800/60 space-y-1">
-            <div class="text-[10px] text-slate-400 uppercase font-bold">SSH Ports</div>
-            <div class="font-mono text-white font-bold">22 <span class="text-slate-400 text-xs font-normal">(Direct)</span> &bull; 2222 <span class="text-slate-400 text-xs font-normal">(SSL / Alt)</span></div>
-          </div>
-
-          <div class="p-3 bg-slate-900/40 rounded-xl border border-slate-800/60 space-y-1">
-            <div class="text-[10px] text-slate-400 uppercase font-bold">Username</div>
-            <div class="font-mono text-white font-bold select-all flex items-center justify-between">
-              <span id="el-inj-user">{username}</span>
-              <button type="button" onclick="copyFromEl('el-inj-user', 'Username copied!')" class="px-2 py-0.5 rounded bg-blue-600/20 text-blue-400 text-[11px] font-semibold">Copy</button>
-            </div>
-          </div>
-
-          <div class="p-3 bg-slate-900/40 rounded-xl border border-slate-800/60 space-y-1">
-            <div class="text-[10px] text-slate-400 uppercase font-bold">Password</div>
-            <div class="font-mono text-amber-400 font-bold select-all flex items-center justify-between">
-              <span id="el-inj-pass">{configs.get('password', '')}</span>
-              <button type="button" onclick="copyFromEl('el-inj-pass', 'Password copied!')" class="px-2 py-0.5 rounded bg-blue-600/20 text-blue-400 text-[11px] font-semibold">Copy</button>
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-slate-400 font-semibold">Custom WebSocket Payload (HTTP Injector):</span>
-            <button type="button" onclick="copyFromEl('el-inj-payload', 'Payload copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy Payload</button>
-          </div>
-          <div id="el-inj-payload" class="code-box p-2.5 text-xs select-all">{http_inj.get('payload', '')}</div>
-        </div>
-      </div>
-
-      <!-- Tab 3: Clash YAML -->
-      <div id="p-tab-clash" class="hidden space-y-3">
-        <div class="flex items-center justify-between text-xs text-slate-400">
-          <span>Clash / Mihomo configuration profile:</span>
-          <button type="button" onclick="copyFromEl('yaml-block', 'Clash YAML copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 font-semibold">Copy YAML</button>
-        </div>
-        <pre id="yaml-block" class="code-box p-3 text-[11px] h-64 overflow-y-auto">{configs.get('clash_yaml', '')}</pre>
-      </div>
-
-      <!-- Tab 4: Mieru Links -->
-      <div id="p-tab-mieru" class="hidden space-y-3">
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-slate-400 font-semibold">Combined Link (TCP + UDP):</span>
-            <button type="button" onclick="copyFromEl('el-mieru-all', 'Mieru link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
-          </div>
-          <div id="el-mieru-all" class="code-box p-2.5 text-xs truncate select-all">{configs.get('simple_link', '')}</div>
-        </div>
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-slate-400 font-semibold">TCP Only:</span>
-            <button type="button" onclick="copyFromEl('el-mieru-tcp', 'TCP link copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold">Copy</button>
-          </div>
-          <div id="el-mieru-tcp" class="code-box p-2.5 text-xs truncate select-all">{configs.get('simple_link_tcp', '')}</div>
-        </div>
-      </div>
-
-      <!-- Tab 5: sshuttle VPN -->
-      <div id="p-tab-sshuttle" class="hidden space-y-3">
-        <p class="text-xs text-slate-400">Transparent SSH VPN tunnel via <code class="font-mono">pip install sshuttle</code>.</p>
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-slate-400 font-semibold">Port 22:</span>
-            <button type="button" onclick="copyFromEl('el-sshuttle-22', 'Command copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 text-xs font-semibold">Copy</button>
-          </div>
-          <div id="el-sshuttle-22" class="code-box p-2.5 text-xs select-all">{configs.get('sshuttle', {}).get('cmd_22', '')}</div>
-        </div>
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-slate-400 font-semibold">Port 2222:</span>
-            <button type="button" onclick="copyFromEl('el-sshuttle-2222', 'Command copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 text-xs font-semibold">Copy</button>
-          </div>
-          <div id="el-sshuttle-2222" class="code-box p-2.5 text-xs select-all">{configs.get('sshuttle', {}).get('cmd_2222', '')}</div>
-        </div>
-      </div>
-
-      <!-- Tab 6: SMTP Tunnel Proxy -->
-      <div id="p-tab-smtp" class="hidden space-y-3">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 bg-slate-900/60 rounded-xl border border-slate-800/80">
-          <div>
-            <div class="text-xs font-bold">Covert SMTP DPI Evasion Tunnel</div>
-            <div class="text-[11px] text-slate-400">Port 587 &bull; Real TLS signed by Let's Encrypt</div>
-          </div>
-          <a href="/api/smtp-tunnel/package/{username}" class="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-semibold shadow-md transition flex items-center justify-center gap-1 shrink-0">
-            <span>Download ZIP</span>
-          </a>
-        </div>
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="font-semibold text-slate-400">Run Command:</span>
-            <button type="button" onclick="copyFromEl('el-smtp-cmd', 'Command copied!')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 text-xs font-semibold">Copy</button>
-          </div>
-          <div id="el-smtp-cmd" class="code-box p-2.5 text-xs select-all">python3 client.py -c config.yaml</div>
-        </div>
-      </div>
-
-    </div>
-
-    <!-- Toast Notification -->
-    <div id="toast" class="fixed bottom-4 right-4 left-4 sm:left-auto px-4 py-3 glass-box text-xs font-semibold rounded-xl shadow-2xl transition-all duration-300 opacity-0 pointer-events-none transform translate-y-2 z-50 text-center sm:text-left">
-      Copied to clipboard!
-    </div>
-
-  </div>
-
-  <script>
-    function fallbackCopy(text) {{
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.top = '-9999px';
-      document.body.appendChild(ta);
-      ta.select();
-      ta.setSelectionRange(0, text.length);
-      let ok = false;
-      try {{ ok = document.execCommand('copy'); }} catch (e) {{ ok = false; }}
-      document.body.removeChild(ta);
-      return ok;
-    }}
-
-    function copyText(txt, msg) {{
-      if (!txt) return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {{
-        navigator.clipboard.writeText(txt).then(() => showToast(msg)).catch(() => {{
-          if (fallbackCopy(txt)) showToast(msg);
-        }});
-      }} else {{
-        if (fallbackCopy(txt)) showToast(msg);
-      }}
-    }}
-
-    function copyFromEl(id, msg) {{
-      const el = document.getElementById(id);
-      if (!el) return;
-      const val = (el.value !== undefined && el.tagName === 'INPUT') ? el.value : (el.textContent || el.innerText);
-      copyText(val.trim(), msg);
-    }}
-
-    let toastTimeout = null;
-    function showToast(msg) {{
-      const t = document.getElementById('toast');
-      if (!t) return;
-      t.textContent = msg;
-      t.classList.remove('opacity-0', 'pointer-events-none', 'translate-y-2');
-      if (toastTimeout) clearTimeout(toastTimeout);
-      toastTimeout = setTimeout(() => {{
-        t.classList.add('opacity-0', 'pointer-events-none', 'translate-y-2');
-      }}, 2800);
-    }}
-
-    let qrCreated = false;
-    function toggleQR() {{
-      const box = document.getElementById('qr-box');
-      if (!box) return;
-      if (box.classList.contains('hidden')) {{
-        box.classList.remove('hidden');
-        if (!qrCreated && typeof QRCode !== 'undefined') {{
-          new QRCode(document.getElementById('sub-qr-code'), {{
-            text: document.getElementById('sub-url-input').value,
-            width: 170,
-            height: 170,
-            colorDark: "#000000",
-            colorLight: "#ffffff",
-            correctLevel: QRCode.CorrectLevel.M
-          }});
-          qrCreated = true;
-        }}
-      }} else {{
-        box.classList.add('hidden');
-      }}
-    }}
-
-    function showPTab(tab) {{
-      const tabs = ['multi', 'whatsapp', 'tunnel', 'clash', 'mieru', 'sshuttle', 'smtp'];
-      tabs.forEach(t => {{
-        const btn = document.getElementById('p-tab-btn-' + t);
-        const content = document.getElementById('p-tab-' + t);
-        if (btn && content) {{
-          if (t === tab) {{
-            btn.className = 'tab-btn tab-active';
-            content.classList.remove('hidden');
-          }} else {{
-            btn.className = 'tab-btn';
-            content.classList.add('hidden');
-          }}
-        }}
-      }});
-    }}
-
-    function toggleTheme() {{
-      const isLight = document.documentElement.classList.contains('light');
-      setTheme(isLight ? 'dark' : 'light');
-    }}
-
-    function setTheme(theme) {{
-      const isLight = theme === 'light';
-      document.documentElement.classList.toggle('light', isLight);
-      document.documentElement.classList.toggle('dark', !isLight);
-      localStorage.setItem('mieru_theme', theme);
-      const icon = document.getElementById('theme-btn-icon');
-      if (icon) icon.textContent = isLight ? '🌙' : '☀️';
-    }}
-
-    (function initTheme() {{
-      const saved = localStorage.getItem('mieru_theme') || localStorage.getItem('theme');
-      if (saved === 'light') {{
-        setTheme('light');
-      }} else {{
-        setTheme('dark');
-      }}
-    }})();
-  </script>
+<body class="bg-slate-950 text-white">
+  <main class="mx-auto max-w-lg space-y-5 p-6">
+    <h1 class="text-xl font-semibold">SmartiWay subscription</h1>
+    <p>Keep this subscription link private.</p>
+    <input class="w-full rounded-lg bg-slate-800 p-3 text-sm" aria-label="Subscription URL"
+           type="text" readonly value="{url}">
+    <ul class="space-y-3 text-blue-400">
+      <li><a href="?format=clash" download>Download Mihomo configuration</a></li>
+      <li><a href="?format=sing-box" download>Download sing-box outbounds</a></li>
+      <li><a href="?format=mieru" download>Download Mieru configuration</a></li>
+      <li><a href="?format=json" download>Download all connection settings</a></li>
+      <li><a href="{package}">Download SMTP Tunnel package</a></li>
+    </ul>
+  </main>
 </body>
-</html>
-"""
+</html>"""
 
-
-# ---------------------------------------------------------
-# 3X-UI Compatible Helpers & Data Generators
-# ---------------------------------------------------------
 
 def build_3xui_server_status() -> dict:
-    import shutil
     total, used, free = shutil.disk_usage("/")
     mem_total, mem_avail = 0, 0
     try:
@@ -1929,9 +1382,8 @@ def build_3xui_server_status() -> dict:
 
 def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
     meta = load_users_meta()
-    cfg = MitaCLI.get_config()
     stats = MitaCLI.get_users_stats()
-    all_unames = sorted(list(set(meta.keys()) | {u.get("name") for u in cfg.get("users", []) if u.get("name")}))
+    all_unames = sorted(name for name, record in meta.items() if not record.get("deletion_pending"))
     
     total_up = 0
     total_down = 0
@@ -1962,7 +1414,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
     # Inbound 1: VLESS (Port 443 WS+TLS)
     vless_clients = [
         {
-            "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{uname}@{server_host}")),
+            "id": str(uuid.UUID(meta[uname]["id"])),
             "flow": "",
             "email": uname,
             "comment": meta.get(uname, {}).get("notes", ""),
@@ -1972,7 +1424,6 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
             "expiryTime": meta.get(uname, {}).get("expiryTime", 0),
             "enable": True,
             "tgId": str(meta.get(uname, {}).get("tgId") or meta.get(uname, {}).get("notes", "")),
-            "subId": meta.get(uname, {}).get("sub_token", ""),
             "reset": 0
         } for uname in all_unames
     ]
@@ -2006,7 +1457,6 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
     # Inbound 2: Trojan (Port 443 WS+TLS)
     trojan_clients = [
         {
-            "password": meta.get(uname, {}).get("password", ""),
             "email": uname,
             "comment": meta.get(uname, {}).get("notes", ""),
             "notes": meta.get(uname, {}).get("notes", ""),
@@ -2015,7 +1465,6 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
             "expiryTime": meta.get(uname, {}).get("expiryTime", 0),
             "enable": True,
             "tgId": str(meta.get(uname, {}).get("tgId") or meta.get(uname, {}).get("notes", "")),
-            "subId": meta.get(uname, {}).get("sub_token", ""),
             "reset": 0
         } for uname in all_unames
     ]
@@ -2048,7 +1497,7 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
     # Inbound 3: VMess (Port 443 WS+TLS)
     vmess_clients = [
         {
-            "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{uname}@{server_host}")),
+            "id": str(uuid.UUID(meta[uname]["id"])),
             "alterId": 0,
             "email": uname,
             "comment": meta.get(uname, {}).get("notes", ""),
@@ -2058,7 +1507,6 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
             "expiryTime": meta.get(uname, {}).get("expiryTime", 0),
             "enable": True,
             "tgId": str(meta.get(uname, {}).get("tgId") or meta.get(uname, {}).get("notes", "")),
-            "subId": meta.get(uname, {}).get("sub_token", ""),
             "reset": 0
         } for uname in all_unames
     ]
@@ -2102,7 +1550,6 @@ def build_3xui_inbounds_list(server_host: str = "irtouk.uk") -> list:
         "tag": "inbound-ss-8388",
         "settings": json.dumps({
             "method": "aes-128-gcm",
-            "password": meta.get(all_unames[0], {}).get("password", "1315") if all_unames else "1315",
             "network": "tcp,udp"
         }),
         "clientStats": [{**cs, "inboundId": 4} for cs in client_stats_common]
@@ -2140,7 +1587,7 @@ def build_3xui_openapi_spec(server_host: str = "irtouk.uk") -> dict:
             "description": f"Universal 3X-UI compatible management API for {server_host}. Compatible with Postman collection, py3xui SDK, and Telegram management bots."
         },
         "servers": [
-            {"url": f"https://{server_host}", "description": "Production HTTPS Server"}
+            {"url": public_origin(), "description": "SmartiWay API"}
         ],
         "components": {
             "securitySchemes": {
@@ -2219,28 +1666,12 @@ def build_3xui_openapi_spec(server_host: str = "irtouk.uk") -> dict:
                     "responses": {"200": {"description": "Client deleted successfully"}}
                 }
             },
-            "/panel/api/inbounds/delClient/{email}": {
-                "post": {
-                    "summary": "Delete client by username/email",
-                    "parameters": [{"name": "email", "in": "path", "required": True, "schema": {"type": "string"}}],
-                    "responses": {"200": {"description": "Client deleted successfully"}}
-                }
-            },
-            "/panel/api/inbounds/getClientTraffics/{email}": {
+            "/panel/api/inbounds/getClientTraffics/{clientId}": {
                 "get": {
-                    "summary": "Get client traffic usage",
-                    "parameters": [{"name": "email", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "summary": "Get client traffic usage by opaque client ID",
+                    "parameters": [{"name": "clientId", "in": "path", "required": True, "schema": {"type": "string"}}],
                     "responses": {"200": {"description": "Client traffic info"}}
                 }
-            },
-            "/panel/api/server/status": {
-                "get": {"summary": "Get server status metrics", "responses": {"200": {"description": "Server metrics"}}}
-            },
-            "/api/token": {
-                "get": {"summary": "Retrieve persistent API token", "responses": {"200": {"description": "API Token object"}}}
-            },
-            "/api/token/regenerate": {
-                "post": {"summary": "Regenerate persistent API token", "responses": {"200": {"description": "New API Token"}}}
             }
         }
     }
@@ -2254,27 +1685,53 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def handle_error(self, request, client_address):
+        print("HTTP request failed", flush=True)
+
+
 class APIHandler(BaseHTTPRequestHandler):
     server_version = "UnifiedProxyWebUI/3.0"
     
+    def setup(self):
+        self.request.settimeout(10)
+        super().setup()
+
     def log_message(self, format, *args):
-        try:
-            msg = format % args
-        except Exception:
-            msg = " ".join(str(a) for a in args)
-        sys.stdout.write(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}\n")
+        # Request targets and arbitrary diagnostics can contain credentials.
+        pass
+
+    def log_request(self, code="-", size="-"):
+        path = self.path.partition("?")[0]
+        if path in ("/", "/login", "/api/auth/login", "/api/auth/logout"):
+            route = path
+        elif path.startswith(("/sub/", "/api/sub/")):
+            route = "/sub/<token>"
+        elif path.startswith("/panel/api/"):
+            route = "/panel/api/<route>"
+        elif path.startswith("/api/"):
+            route = "/api/<route>"
+        else:
+            route = "<page>"
+        method = self.command if self.command in {"GET", "HEAD", "POST", "DELETE"} else "OTHER"
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] {method} {route} {code}", flush=True)
 
     def get_client_ip(self) -> str:
-        xff = self.headers.get("X-Forwarded-For")
-        if xff:
-            return xff.split(",")[0].strip()
-        x_real = self.headers.get("X-Real-IP")
-        if x_real:
-            return x_real.strip()
-        return self.client_address[0] if self.client_address else "127.0.0.1"
+        peer = ipaddress.ip_address(self.client_address[0])
+        for network in CONFIG.get("trusted_proxies", []):
+            if peer in ipaddress.ip_network(network):
+                forwarded = self.headers.get("X-Real-IP", "")
+                try:
+                    return str(ipaddress.ip_address(forwarded))
+                except ValueError:
+                    break
+        return str(peer)
 
     def end_headers(self):
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Robots-Tag", "noindex")
         super().end_headers()
@@ -2292,7 +1749,8 @@ class APIHandler(BaseHTTPRequestHandler):
             for k, v in headers.items():
                 self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_error_json(self, message: str, status: int = 400):
         self.send_json({"error": message, "success": False}, status=status)
@@ -2308,56 +1766,67 @@ class APIHandler(BaseHTTPRequestHandler):
     def send_3xui_json(self, obj=None, msg="", success=True, status=200):
         self.send_json({"success": success, "msg": msg, "obj": obj}, status=status)
 
-    def is_authenticated(self, url: urllib.parse.ParseResult = None) -> bool:
-        # 1. Bearer Token in Authorization header
-        auth_header = self.headers.get("Authorization", "").strip()
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:].strip()
-            expected = CONFIG.get("api_token", "")
-            if expected and token and hmac.compare_digest(token, expected):
-                return True
+    def session_token(self):
+        return next((token for name in ("mieru_session", "3x-ui")
+                     if (token := self.get_cookie(name)) and get_session(token)), "")
 
-        # 2. X-API-TOKEN or Api-Key header
-        for hdr in ["X-API-TOKEN", "X-Api-Key", "Api-Token"]:
-            h_token = self.headers.get(hdr, "").strip()
-            expected = CONFIG.get("api_token", "")
-            if expected and h_token and hmac.compare_digest(h_token, expected):
-                return True
+    def authorized_integration(self, path):
+        if not path.startswith("/panel/api/inbounds/"):
+            return False
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return False
+        token = header.removeprefix("Bearer ").strip()
+        expected = CONFIG.get("api_token", "")
+        return bool(expected and token.isascii() and hmac.compare_digest(token, expected))
 
+    def is_authenticated(self, url=None):
+        return bool(self.session_token() or (url and self.authorized_integration(url.path)))
 
-        # 4. Session Cookies
-        cookie_tokens = [self.get_cookie("mieru_session"), self.get_cookie("3x-ui"), self.get_cookie("session")]
-        for tok in cookie_tokens:
-            if tok and validate_session(tok):
-                return True
+    def valid_origin(self):
+        origin = self.headers.get("Origin")
+        allowed = {public_origin()}
+        if not CONFIG.get("public_origin") and public_origin().startswith("http://localhost:"):
+            allowed.add(public_origin().replace("localhost", "127.0.0.1"))
+        if self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+            return False
+        return origin is None or origin in allowed
 
-        return False
+    def authorize_change(self, path):
+        if self.authorized_integration(path):
+            return True
+        session = get_session(self.session_token())
+        if not session:
+            self.send_error_json("Unauthorized", 401)
+            return False
+        token = self.headers.get("X-CSRF-Token", "")
+        if not self.valid_origin() or not token.isascii() or not hmac.compare_digest(session["csrf"], token):
+            self.send_error_json("Invalid request verification", 403)
+            return False
+        return True
 
-    def read_request_body(self) -> dict:
+    def read_request_body(self, allow_form):
+        if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+            raise ValueError("A single Content-Length is required")
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            if length == 0:
-                return {}
-            raw = self.rfile.read(length)
-            content_type = self.headers.get("Content-Type", "")
-            if "application/json" in content_type:
-                return json.loads(raw.decode("utf-8"))
-            elif "application/x-www-form-urlencoded" in content_type:
-                parsed = urllib.parse.parse_qs(raw.decode("utf-8"))
-                return {k: v[0] for k, v in parsed.items()}
-            else:
-                try:
-                    return json.loads(raw.decode("utf-8"))
-                except Exception:
-                    parsed = urllib.parse.parse_qs(raw.decode("utf-8"))
-                    if parsed:
-                        return {k: v[0] for k, v in parsed.items()}
-                    return {}
-        except Exception:
+            length = int(self.headers["Content-Length"])
+        except ValueError:
+            raise ValueError("Invalid Content-Length") from None
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise OverflowError("Request body is too large")
+        if not length:
             return {}
-
-    def read_json_body(self) -> dict:
-        return self.read_request_body()
+        content_type = self.headers.get_content_type()
+        raw = self.rfile.read(length).decode("utf-8")
+        if content_type == "application/json":
+            data = json.loads(raw)
+        elif allow_form and content_type == "application/x-www-form-urlencoded":
+            data = {k: v[0] for k, v in urllib.parse.parse_qs(raw, max_num_fields=100).items()}
+        else:
+            raise TypeError("Unsupported Content-Type")
+        if not isinstance(data, dict):
+            raise ValueError("Expected an object")
+        return data
 
     def serve_file(self, file_path: str, content_type: str, extra_headers: list = None):
         if not os.path.exists(file_path):
@@ -2374,7 +1843,8 @@ class APIHandler(BaseHTTPRequestHandler):
                 for k, v in extra_headers:
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(content)
+            if self.command != "HEAD":
+                self.wfile.write(content)
         except Exception as e:
             self.send_error(500, f"Error reading file: {e}")
 
@@ -2383,16 +1853,13 @@ class APIHandler(BaseHTTPRequestHandler):
     # ---------------------------------------------------------
 
     def do_GET(self):
-        url = urllib.parse.urlparse(self.path)
-        qs = urllib.parse.parse_qs(url.query) if url.query else {}
-
-        # Security: Immediately redirect and strip any sensitive credentials in GET query strings
-        if any(k.lower() in qs for k in ["password", "pass", "pwd", "user", "username", "secret"]):
-            self.send_response(302)
-            self.send_header("Location", url.path or "/")
-            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-            self.end_headers()
-            return
+        try:
+            url = urllib.parse.urlparse(self.path)
+        except ValueError:
+            return self.send_error_json("Invalid request target", 400)
+        if re.search(r"(?i)(?:^|&)(?:password|pass|pwd|user|username|secret|token|api_token|admin_password)(?:=|&|$)",
+                     urllib.parse.unquote_plus(url.query)):
+            return self.send_error_json("Credentials are not accepted in query strings", 400)
 
         path = url.path.rstrip("/")
         if not path:
@@ -2408,7 +1875,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(html)))
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
             self.end_headers()
-            self.wfile.write(html)
+            if self.command != "HEAD":
+                self.wfile.write(html)
             return
 
         # 2. Custom Secret Dashboard Path -> Serves Main Proxy Manager Dashboard UI
@@ -2428,48 +1896,23 @@ class APIHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(svg)))
             self.send_header("Cache-Control", "public, max-age=86400")
             self.end_headers()
-            self.wfile.write(svg)
+            if self.command != "HEAD":
+                self.wfile.write(svg)
             return
         elif path.endswith("/app.js") or path == "/app.js":
             return self.serve_file(os.path.join(STATIC_DIR, "app.js"), "application/javascript; charset=utf-8")
+        elif path == "/panel.css":
+            return self.serve_file(os.path.join(STATIC_DIR, "panel.css"), "text/css; charset=utf-8")
         elif path.endswith("/style.css") or path == "/style.css":
             return self.serve_file(os.path.join(STATIC_DIR, "style.css"), "text/css; charset=utf-8")
         elif path.endswith("/qrcode.min.js") or path == "/qrcode.min.js":
             return self.serve_file(os.path.join(STATIC_DIR, "qrcode.min.js"), "application/javascript; charset=utf-8")
 
-        # ---------------------------------------------------------
-        # Universal Subscription Endpoint (Public for Client Apps)
-        # Matches: /sub/<username> or /api/sub/<username> (Same path as before!)
-        # ---------------------------------------------------------
-        if path.startswith("/sub/") or path.startswith("/api/sub/"):
-            parts = path.split("/")
-            uname = parts[2] if path.startswith("/sub/") else parts[3]
-            return self.handle_subscription(uname, url)
-
-        # Client Package ZIP Download (Protected: Admin Session or Valid Subscription Token)
-        if path.startswith("/api/smtp-tunnel/package/"):
-            uname = path.split("/")[-1]
-            meta = load_users_meta()
-            cfg = MitaCLI.get_config()
-            mita_unames = [u.get("name") for u in cfg.get("users", [])]
-            if uname not in meta and uname not in mita_unames:
-                return self.send_error_json(f"User '{uname}' not found", 404)
-            u_meta = meta.get(uname, {})
-            stored_sub_token = u_meta.get("sub_token", "")
-            req_token = qs.get("token", [None])[0]
-            if not self.is_authenticated(url):
-                if not req_token or not stored_sub_token or not hmac.compare_digest(req_token, stored_sub_token):
-                    return self.send_error_json("Unauthorized: Valid subscription token or admin session required", 401)
-            pwd = u_meta.get("password", "")
-            server_ip = get_server_ip()
-            zip_bytes = SmtpTunnelManager.build_client_zip(uname, pwd, server_ip)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", f'attachment; filename="smtp-tunnel-{uname}.zip"')
-            self.send_header("Content-Length", str(len(zip_bytes)))
-            self.end_headers()
-            self.wfile.write(zip_bytes)
-            return
+        match = re.fullmatch(r"/sub/([^/]+)(/package)?", path)
+        if match:
+            return self.handle_subscription(match[1], url, bool(match[2]))
+        if path.startswith(("/sub/", "/api/sub/", "/api/smtp-tunnel/package/")):
+            return self.send_error_json("Subscription not found", 404)
 
         # 3X-UI OpenAPI Specification (Public for Postman / Swagger import)
         if path == "/panel/api/openapi.json" or path == "/api/openapi.json":
@@ -2481,7 +1924,8 @@ class APIHandler(BaseHTTPRequestHandler):
             return self.send_json({
                 "authenticated": is_auth,
                 "username": CONFIG.get("admin_username", "admin") if is_auth else None,
-                "panel_path": panel_path
+                "panel_path": panel_path,
+                "csrf_token": (get_session(self.session_token()) or {}).get("csrf"),
             })
 
         # Internal Nginx Auth Check
@@ -2583,27 +2027,20 @@ class APIHandler(BaseHTTPRequestHandler):
             })
 
         elif path == "/api/users":
-            cfg = MitaCLI.get_config()
             stats = MitaCLI.get_users_stats()
             meta = load_users_meta()
-            server_ip = get_server_ip()
             
             users_list = []
-            mita_users = cfg.get("users", [])
-            for u in mita_users:
-                uname = u.get("name")
-                u_meta = meta.get(uname, {})
+            for uname, u_meta in sorted(meta.items()):
                 u_stat = stats.get(uname, {})
-                sub_token = u_meta.get("sub_token", "")
                 
                 users_list.append({
                     "name": uname,
-                    "password": u_meta.get("password", ""),
-                    "has_stored_password": bool(u_meta.get("password")),
+                    "id": u_meta["id"],
+                    "sync_pending": u_meta.get("sync_pending", False),
+                    "sync_errors": u_meta.get("sync_errors", []),
                     "notes": u_meta.get("notes", ""),
                     "created_at": u_meta.get("created_at", "-"),
-                    "sub_url": f"https://{server_ip}/sub/{uname}",
-                    "sub_token": sub_token,
                     "last_active": u_stat.get("lastActive", "-"),
                     "day1_down": u_stat.get("1DayDown", "-"),
                     "day1_up": u_stat.get("1DayUp", "-"),
@@ -2618,21 +2055,19 @@ class APIHandler(BaseHTTPRequestHandler):
                 "users": users_list
             })
 
-        elif path.startswith("/api/users/") and path.endswith("/config"):
-            parts = path.split("/")
-            if len(parts) == 5:
-                uname = parts[3]
-                meta = load_users_meta()
-                u_meta = meta.get(uname, {})
-                pwd = u_meta.get("password", "")
-                cfg = MitaCLI.get_config()
-                server_ip = get_server_ip()
-                
-                configs = generate_client_configs(uname, pwd, cfg, server_ip)
-                return self.send_json({
-                    "success": True,
-                    "config": configs
-                })
+        elif (match := re.fullmatch(r"/api/users/([^/]+)/(config|package)", path)):
+            meta = load_users_meta()
+            uname = resolve_user(meta, match[1])
+            if uname is None:
+                return self.send_error_json("User not found", 404)
+            record = meta[uname]
+            if record.get("deletion_pending"):
+                return self.send_error_json("User deletion is pending", 409)
+            if match[2] == "package":
+                return self.send_client_package(uname, record)
+            configs = generate_client_configs(uname, record, MitaCLI.get_config(), get_server_ip())
+            configs["smtp_tunnel"]["download_url"] = f"/api/users/{record['id']}/package"
+            return self.send_json({"success": True, "config": configs})
 
         elif path == "/api/logs":
             logs = MitaCLI.get_logs(80)
@@ -2713,8 +2148,10 @@ class APIHandler(BaseHTTPRequestHandler):
 
         # 3X-UI Client Traffics
         elif path.startswith("/panel/api/inbounds/getClientTraffics/"):
-            email = path.split("/")[-1]
             meta = load_users_meta()
+            email = self.resolve_integration_user(meta, path.split("/")[-1])
+            if email is None or meta[email].get("deletion_pending"):
+                return self.send_3xui_json(None, "Client not found", False, 404)
             stats = MitaCLI.get_users_stats()
             u_stat = stats.get(email, {})
             u_meta = meta.get(email, {})
@@ -2739,7 +2176,7 @@ class APIHandler(BaseHTTPRequestHandler):
             return self.send_json({
                 "success": True,
                 "api_token": CONFIG.get("api_token", ""),
-                "base_url": f"https://{get_server_ip()}"
+                "base_url": public_origin()
             })
 
         if path.startswith("/panel/api/") or path.startswith("/server/"):
@@ -2749,186 +2186,150 @@ class APIHandler(BaseHTTPRequestHandler):
     # ---------------------------------------------------------
     # Subscription Request Handler
     # ---------------------------------------------------------
-    def handle_subscription(self, username: str, url: urllib.parse.ParseResult):
-        meta = load_users_meta()
-        cfg = MitaCLI.get_config()
-        mita_unames = [u.get("name") for u in cfg.get("users", [])]
-        
-        if username not in meta and username not in mita_unames:
-            self.send_error(404, f"Subscription user '{username}' not found")
-            return
-
-        u_meta = meta.get(username, {})
-        pwd = u_meta.get("password", "")
-        server_host = get_server_ip()
-        configs = generate_client_configs(username, pwd, cfg, server_host)
-        stats = MitaCLI.get_users_stats().get(username, {})
-
-        query = urllib.parse.parse_qs(url.query)
-        fmt = query.get("format", [None])[0]
-        token = query.get("token", [None])[0]
-
-        # Enforce subscription token verification
-        stored_token = u_meta.get("sub_token")
-        if not stored_token or not token or not hmac.compare_digest(token, stored_token):
-            self.send_error(403, "Forbidden: A valid subscription token is required")
-            return
-
-        ua = self.headers.get("User-Agent", "").lower()
-
-        # Traffic headers for client apps
-        d30 = parse_byte_size(stats.get("30DaysDown", "0"))
-        u30 = parse_byte_size(stats.get("30DaysUp", "0"))
-        sub_info = f"upload={u30}; download={d30}; total=107374182400; expire=1893456000"
-
-        # 1. Clash / Mihomo / YAML format
-        is_clash = (
-            fmt in ["clash", "yaml"] or
-            any(k in ua for k in ["clash", "meta", "mihomo", "stash", "flclash"])
-        )
-        if is_clash and fmt not in ["base64", "raw", "json", "web"]:
-            content = configs["clash_yaml"].encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/yaml; charset=utf-8")
-            self.send_header("Content-Disposition", f'inline; filename="irtouk-{username}.yaml"')
-            self.send_header("Subscription-Userinfo", sub_info)
-            self.send_header("Profile-Update-Interval", "24")
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
-            return
-
-        # 2. Base64 format (Shadowrocket, Incy, Happ, v2box, Streisand, Karing, NekoBox, etc.)
-        is_base64_client = (
-            fmt == "base64" or
-            any(k in ua for k in [
-                "shadowrocket", "v2box", "streisand", "incy", "invi", "happ",
-                "hiddify", "karing", "nekobox", "v2ray", "sing-box",
-                "curl", "wget", "okhttp", "dart", "go-http-client"
-            ])
-        )
-        if is_base64_client and fmt not in ["clash", "yaml", "raw", "json", "web"]:
-            all_links = configs.get("all_uris", [
-                configs.get("vless_link"),
-                configs.get("trojan_link"),
-                configs.get("vmess_link"),
-                configs.get("ss_link"),
-                configs.get("simple_link")
-            ])
-            raw_text = "\n".join([l for l in all_links if l])
-            b64_content = base64.b64encode(raw_text.encode("utf-8"))
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Subscription-Userinfo", sub_info)
-            self.send_header("Profile-Update-Interval", "24")
-            self.send_header("Content-Length", str(len(b64_content)))
-            self.end_headers()
-            self.wfile.write(b64_content)
-            return
-
-        # 3. Raw plaintext links
-        if fmt == "raw":
-            all_links = configs.get("all_uris", [
-                configs.get("vless_link"),
-                configs.get("trojan_link"),
-                configs.get("vmess_link"),
-                configs.get("ss_link"),
-                configs.get("simple_link")
-            ])
-            raw_text = "\n".join([l for l in all_links if l])
-            content = raw_text.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
-            return
-
-        # 4. JSON format
-        if fmt == "json":
-            return self.send_json({
-                "username": username,
-                "server_host": server_host,
-                "stats": stats,
-                "configs": configs
-            })
-
-        # 5. Default: Standalone Web Portal Hub
-        html = render_subscription_page(username, configs, stats, server_host, u_meta)
-        content = html.encode("utf-8")
+    def send_payload(self, content, content_type, filename=None, headers=None):
+        if isinstance(content, str):
+            content = content.encode("utf-8")
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(content)
+        if self.command != "HEAD":
+            self.wfile.write(content)
+
+    def send_client_package(self, username, record):
+        payload = SmtpTunnelManager.build_client_zip(username, protocol_secret(record), get_server_ip())
+        return self.send_payload(payload, "application/zip", "smartiway-smtp-tunnel.zip")
+
+    def handle_subscription(self, token, url, package=False):
+        meta = load_users_meta()
+        username = resolve_subscription(meta, token)
+        if username is None:
+            return self.send_error_json("Subscription not found", 404)
+        record = meta[username]
+        if package:
+            return self.send_client_package(username, record)
+        configs = generate_client_configs(username, record, MitaCLI.get_config(), get_server_ip())
+        formats = urllib.parse.parse_qs(url.query)
+        fmt = formats.get("format", [""])[0]
+        if set(formats) - {"format"} or len(formats.get("format", [])) > 1:
+            return self.send_error_json("Invalid subscription query", 400)
+        if not fmt:
+            agent = self.headers.get("User-Agent", "").lower()
+            if any(name in agent for name in ("mihomo", "clash", "stash")):
+                fmt = "clash"
+            elif "sing-box" in agent:
+                fmt = "sing-box"
+        if fmt in ("raw", "base64"):
+            return self.send_error_json("Use a supported structured configuration format", 410)
+        if fmt in ("clash", "yaml"):
+            return self.send_payload(configs["clash_yaml"], "application/yaml", "smartiway.yaml",
+                                     {"Profile-Update-Interval": "24"})
+        if fmt == "sing-box":
+            return self.send_payload(configs["singbox_json"], "application/json", "smartiway-sing-box.json")
+        if fmt == "mieru":
+            return self.send_payload(configs["client_json"], "application/json", "smartiway-mieru.json")
+        if fmt == "json":
+            return self.send_json({"configs": configs})
+        if fmt not in ("", "web"):
+            return self.send_error_json("Unknown subscription format", 400)
+        return self.send_payload(render_subscription_page(configs, url.path + "/package"), "text/html; charset=utf-8")
 
     def do_POST(self):
-        url = urllib.parse.urlparse(self.path)
+        try:
+            url = urllib.parse.urlparse(self.path)
+        except ValueError:
+            return self.send_error_json("Invalid request target", 400)
         path = url.path.rstrip("/")
-        data = self.read_json_body()
+        login = path in ("/login", "/api/auth/login")
+        if url.query:
+            return self.send_error_json("Query parameters are not accepted here", 400)
+        if login:
+            if not self.valid_origin():
+                return self.send_error_json("Invalid request origin", 403)
+        elif not self.authorize_change(path):
+            return
+        try:
+            data = self.read_request_body(path == "/login" or self.authorized_integration(path))
+        except OverflowError:
+            return self.send_error_json("Request body is too large", 413)
+        except TypeError:
+            return self.send_error_json("Unsupported Content-Type", 415)
+        except (ValueError, OSError):
+            return self.send_error_json("Invalid request body", 400)
 
-        # Public Auth API & 3X-UI Login
-        if path in ["/login", "/api/auth/login"]:
-            client_ip = self.get_client_ip()
-            if is_login_rate_limited(client_ip):
+        if login:
+            with CONFIG_LOCK:
+                return self.login(path, data)
+        if path == "/api/settings":
+            with CONFIG_LOCK:
+                return self.update_settings(data)
+        with USER_CHANGES_LOCK:
+            if self.authorized_integration(path) or get_session(self.session_token()):
+                return self.mutate(path, data)
+            return self.send_error_json("Unauthorized", 401)
+
+    def login(self, path, data):
+        username = data.get("username")
+        password = data.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            return self.send_error_json("Invalid admin username or password", 401)
+        username = username.strip()
+        client_ip = self.get_client_ip()
+        if not login_allowed(client_ip, username):
+            return self.send_error_json("Too many login attempts. Try again later.", 429)
+        if username == CONFIG.get("admin_username") and verify_password(password, CONFIG):
+            record_login_success(client_ip, username)
+            if not CONFIG["admin_password_hash"].startswith("$argon2id$"):
+                updated = dict(CONFIG)
+                set_admin_password(updated, password)
+                save_config(updated)
+                CONFIG.update(updated)
+                CONFIG.pop("admin_salt", None)
+            token = create_session(username)
+            max_age = CONFIG.get('session_timeout_days', 7) * 86400
+            cookie_val = f"3x-ui={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
+            cookie_val2 = f"mieru_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
+
+            if path == "/login":
+                return self.send_json({
+                    "success": True,
+                    "msg": "Login success",
+                    "obj": {
+                        "csrf_token": get_session(token)["csrf"]
+                    }
+                }, headers={"Set-Cookie": cookie_val})
+            else:
+                return self.send_json({
+                    "success": True,
+                    "message": "Login successful",
+                    "panel_path": get_panel_path(),
+                    "csrf_token": get_session(token)["csrf"]
+                }, headers={"Set-Cookie": cookie_val2})
+        else:
+            if path == "/login":
                 return self.send_json({
                     "success": False,
-                    "error": "Too many failed login attempts. Please wait 5 minutes before trying again.",
-                    "msg": "Too many failed login attempts. Please wait 5 minutes."
-                }, status=429)
-
-            username = data.get("username", "").strip()
-            password = data.get("password", "").strip()
-            
-            if username == CONFIG.get("admin_username") and verify_password(
-                password, CONFIG.get("admin_password_hash"), CONFIG.get("admin_salt")
-            ):
-                record_login_success(client_ip)
-                token = create_session(username)
-                max_age = CONFIG.get('session_timeout_days', 7) * 86400
-                cookie_val = f"3x-ui={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
-                cookie_val2 = f"mieru_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}"
-                
-                if path == "/login":
-                    return self.send_json({
-                        "success": True,
-                        "msg": "Login success",
-                        "obj": {
-                            "token": CONFIG.get("api_token", ""),
-                            "session": token
-                        }
-                    }, headers={"Set-Cookie": cookie_val})
-                else:
-                    return self.send_json({
-                        "success": True,
-                        "message": "Login successful",
-                        "panel_path": get_panel_path()
-                    }, headers={"Set-Cookie": cookie_val2})
+                    "msg": "Invalid username or password",
+                    "obj": None
+                }, status=401)
             else:
-                record_login_failure(client_ip)
-                if path == "/login":
-                    return self.send_json({
-                        "success": False,
-                        "msg": "Invalid username or password",
-                        "obj": None
-                    }, status=401)
-                else:
-                    return self.send_error_json("Invalid admin username or password", 401)
+                return self.send_error_json("Invalid admin username or password", 401)
 
+    def mutate(self, path, data):
         if path == "/api/auth/logout":
-            token = self.get_cookie("mieru_session") or self.get_cookie("3x-ui")
+            token = self.session_token()
             destroy_session(token)
-            cookie_val = "mieru_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"
+            cookie_name = "3x-ui" if token == self.get_cookie("3x-ui") else "mieru_session"
+            cookie_val = f"{cookie_name}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"
             return self.send_json({
                 "success": True,
                 "message": "Logged out"
             }, headers={"Set-Cookie": cookie_val})
-
-        # Protected APIs
-        if not self.is_authenticated(url):
-            if path.startswith("/panel/api/"):
-                return self.send_3xui_json(None, "Unauthorized", False, 401)
-            return self.send_error_json("Unauthorized", 401)
 
         if path == "/api/nginx/save":
             new_cfg = data.get("config_content", "")
@@ -2959,69 +2360,53 @@ class APIHandler(BaseHTTPRequestHandler):
                 return self.send_error_json(str(e), 500)
 
         elif path == "/api/users":
-            username = data.get("name", "").strip()
-            password = data.get("password", "").strip()
-            notes = data.get("notes", "").strip()
-            
-            if not username or len(username) < 2 or len(username) > 32:
-                return self.send_error_json("Username must be between 2 and 32 characters")
-            
-            if not all(c.isalnum() or c in "_-." for c in username):
-                return self.send_error_json("Username can only contain letters, numbers, hyphens, and underscores")
+            username, password = data.get("name"), data.get("password")
+            notes = data.get("notes", "")
+            if not valid_account_name(username) or not valid_protocol_secret(password) or not isinstance(notes, str):
+                return self.send_error_json("Invalid username, password or notes")
+            meta = load_users_meta()
+            if username in meta or any(user.get("name") == username for user in MitaCLI.get_config().get("users", [])):
+                return self.send_error_json("User already exists", 409)
+            record = make_user_record(username, notes.strip())
+            store_protocol_secret(record, password)
+            rotate_subscription(record)
+            meta[username] = record
+            return self.sync_response(meta, username, "User created", created=True)
 
-            if not password or len(password) < 10:
-                return self.send_error_json("Password must be at least 10 characters long")
-
-            try:
-                cfg = MitaCLI.get_config()
-                existing_names = [u.get("name") for u in cfg.get("users", [])]
-                if username in existing_names:
-                    return self.send_error_json(f"User '{username}' already exists")
-
-                meta = load_users_meta()
-                meta[username] = {
-                    "name": username,
-                    "password": password,
-                    "notes": notes,
-                    "sub_token": secrets.token_hex(12),
-                    "created_at": datetime.now(timezone.utc).isoformat()
-                }
+        elif (match := re.fullmatch(r"/api/users/([^/]+)/(password|subscription|sync)", path)):
+            meta = load_users_meta()
+            username = resolve_user(meta, match[1])
+            if username is None:
+                return self.send_error_json("User not found", 404)
+            record = meta[username]
+            operation = match[2]
+            if operation == "sync":
+                return self.sync_response(meta, username, "User synchronized")
+            if record.get("deletion_pending"):
+                return self.send_error_json("User deletion is pending", 409)
+            if operation == "subscription":
+                action = data.get("action")
+                if action == "rotate":
+                    rotate_subscription(record)
+                elif action == "revoke":
+                    record.pop("subscription_ciphertext", None)
+                    record.pop("subscription_digest", None)
+                else:
+                    return self.send_error_json("Invalid subscription action")
                 save_users_meta(meta)
-
-                UnifiedUserManager.apply_user(username, password)
-
-                return self.send_json({
-                    "success": True,
-                    "message": f"User '{username}' successfully registered across all services!"
-                })
-            except Exception as e:
-                return self.send_error_json(f"Failed to add user: {e}", 500)
-
-        elif path.startswith("/api/users/") and path.endswith("/password"):
-            parts = path.split("/")
-            if len(parts) == 5:
-                uname = parts[3]
-                new_pwd = data.get("password", "").strip()
-                new_notes = data.get("notes")
-                if not new_pwd or len(new_pwd) < 10:
-                    return self.send_error_json("Password must be at least 10 characters long")
-                
-                try:
-                    meta = load_users_meta()
-                    if uname not in meta:
-                        meta[uname] = {"name": uname}
-                    meta[uname]["password"] = new_pwd
-                    if new_notes is not None:
-                        meta[uname]["notes"] = str(new_notes).strip()
-                    save_users_meta(meta)
-
-                    UnifiedUserManager.apply_user(uname, new_pwd)
-                    return self.send_json({
-                        "success": True,
-                        "message": f"User '{uname}' credentials & notes updated across all services"
-                    })
-                except Exception as e:
-                    return self.send_error_json(f"Failed to update user: {e}", 500)
+                return self.send_json({"success": True})
+            password, notes = data.get("password", ""), data.get("notes")
+            if not isinstance(password, str) or (password and not valid_protocol_secret(password)) or (
+                notes is not None and not isinstance(notes, str)
+            ) or (not password and notes is None):
+                return self.send_error_json("Invalid password or notes")
+            if notes is not None:
+                record["notes"] = notes.strip()
+            if password:
+                store_protocol_secret(record, password)
+                return self.sync_response(meta, username, "User credentials updated")
+            save_users_meta(meta)
+            return self.send_json({"success": True, "message": "User notes updated"})
 
         elif path == "/api/server/reload":
             try:
@@ -3049,151 +2434,60 @@ class APIHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error_json(f"Restart failed: {e}", 500)
 
-        elif path == "/api/settings":
-            new_username = data.get("admin_username", "").strip()
-            new_password = data.get("admin_password", "").strip()
-            server_host_override = data.get("server_host_override", "").strip()
-            new_panel_path = data.get("panel_path", "").strip()
-            
-            if new_username:
-                CONFIG["admin_username"] = new_username
-            if new_password:
-                pwd_hash, salt = hash_password(new_password)
-                CONFIG["admin_password_hash"] = pwd_hash
-                CONFIG["admin_salt"] = salt
-            if server_host_override:
-                CONFIG["server_host_override"] = server_host_override
-            if new_panel_path:
-                if not new_panel_path.startswith("/"):
-                    new_panel_path = "/" + new_panel_path
-                new_panel_path = new_panel_path.rstrip("/")
-                if new_panel_path and new_panel_path not in ["/", "/sub", "/api"]:
-                    CONFIG["panel_path"] = new_panel_path
-            
-            save_config(CONFIG)
-            return self.send_json({
-                "success": True,
-                "panel_path": get_panel_path(),
-                "message": "Settings saved successfully"
-            })
-
-        # 3X-UI addClient (Supports email, password, comment, notes, remark, tgId, subId, totalGB, expiryTime)
         elif path == "/panel/api/inbounds/addClient":
-            raw_settings = data.get("settings", "")
-            clients = []
-            if isinstance(raw_settings, str) and raw_settings:
-                try:
-                    clients = json.loads(raw_settings).get("clients", [])
-                except Exception:
-                    clients = []
-            elif isinstance(raw_settings, dict):
-                clients = raw_settings.get("clients", [])
-            elif "clients" in data:
-                clients = data.get("clients", [])
-            elif "email" in data:
-                clients = [data]
-
+            clients = self.integration_clients(data)
             if not clients:
-                return self.send_3xui_json(None, "No client data provided in settings", False, 400)
-
-            added = []
-            for c in clients:
-                email = str(c.get("email") or c.get("name") or c.get("username") or "").strip()
-                if not email:
-                    continue
-                pwd = str(c.get("password") or c.get("id") or "").strip()
-                if not pwd:
-                    pwd = secrets.token_hex(4)
-                notes = str(
-                    c.get("comment") or c.get("notes") or c.get("remark") or c.get("tgId") or ""
-                ).strip()
-                
-                meta = load_users_meta()
-                meta[email] = {
-                    "name": email,
-                    "password": pwd,
-                    "notes": notes,
-                    "tgId": str(c.get("tgId") or ""),
-                    "totalGB": c.get("totalGB", 107374182400),
-                    "expiryTime": c.get("expiryTime", 0),
-                    "limitIp": c.get("limitIp", 0),
-                    "sub_token": c.get("subId") or secrets.token_hex(12),
-                    "created_at": datetime.now(timezone.utc).isoformat()
-                }
-                save_users_meta(meta)
-                UnifiedUserManager.apply_user(email, pwd)
-                added.append(email)
-
-            return self.send_3xui_json(None, f"Client(s) {', '.join(added)} added successfully", True)
-
-        # 3X-UI updateClient (Updates password, comment/notes, tgId, expiryTime, totalGB)
-        elif path.startswith("/panel/api/inbounds/updateClient"):
-            client_id = path.split("/")[-1] if path.split("/")[-1] != "updateClient" else ""
-            raw_settings = data.get("settings", "")
-            clients = []
-            if isinstance(raw_settings, str) and raw_settings:
-                try:
-                    clients = json.loads(raw_settings).get("clients", [])
-                except Exception:
-                    pass
-            elif isinstance(raw_settings, dict):
-                clients = raw_settings.get("clients", [])
-            elif "clients" in data:
-                clients = data.get("clients", [])
-            elif "email" in data:
-                clients = [data]
-
+                return self.send_3xui_json(None, "Invalid client data", False, 400)
             meta = load_users_meta()
-            for c in clients:
-                email = str(c.get("email") or c.get("name") or client_id or "").strip()
-                target_user = None
-                if email in meta:
-                    target_user = email
-                else:
-                    for u in meta:
-                        user_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{u}@{get_server_ip()}"))
-                        if user_uuid == client_id:
-                            target_user = u
-                            break
-                if target_user:
-                    pwd = str(c.get("password") or c.get("id") or meta[target_user].get("password", "")).strip()
-                    meta[target_user]["password"] = pwd
-                    if any(k in c for k in ("comment", "notes", "remark", "tgId")):
-                        new_note = str(c.get("comment") or c.get("notes") or c.get("remark") or c.get("tgId") or "").strip()
-                        meta[target_user]["notes"] = new_note
-                    if "tgId" in c:
-                        meta[target_user]["tgId"] = str(c.get("tgId") or "")
-                    if "expiryTime" in c:
-                        meta[target_user]["expiryTime"] = c.get("expiryTime", 0)
-                    if "totalGB" in c:
-                        meta[target_user]["totalGB"] = c.get("totalGB", 107374182400)
-                    save_users_meta(meta)
-                    UnifiedUserManager.apply_user(target_user, pwd)
-
-            return self.send_3xui_json(None, "Client updated successfully", True)
-
-        # 3X-UI delClient
-        elif "delClient" in path:
-            target = path.split("/")[-1]
-            meta = load_users_meta()
-            target_user = None
-            if target in meta:
-                target_user = target
-            else:
-                for u in meta:
-                    user_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{u}@{get_server_ip()}"))
-                    if user_uuid == target:
-                        target_user = u
-                        break
-
-            if not target_user:
-                return self.send_3xui_json(None, f"Client '{target}' not found", False, 404)
-
-            del meta[target_user]
+            existing = set(meta) | {entry.get("name") for entry in MitaCLI.get_config().get("users", [])}
+            additions = {}
+            for client in clients:
+                username = client.get("email") or client.get("name") or client.get("username")
+                password = client.get("password") or client.get("id") or secrets.token_urlsafe(24)
+                if not valid_account_name(username) or not valid_protocol_secret(password):
+                    return self.send_3xui_json(None, "Invalid client name or password", False, 400)
+                if username in existing or username in additions:
+                    return self.send_3xui_json(None, "Client already exists", False, 409)
+                record = make_user_record(username, "")
+                self.update_client_metadata(record, client)
+                store_protocol_secret(record, password)
+                rotate_subscription(record)
+                additions[username] = record
+            meta.update(additions)
             save_users_meta(meta)
-            UnifiedUserManager.delete_user(target_user)
+            failed = [name for name in additions if UnifiedUserManager.sync_user(meta, name)]
+            if failed:
+                return self.send_3xui_json(None, "Client configuration saved. Service synchronization pending.", False, 503)
+            return self.send_3xui_json(None, "Clients added successfully")
 
-            return self.send_3xui_json(None, f"Client '{target_user}' deleted successfully", True)
+        elif (match := re.fullmatch(r"/panel/api/inbounds/updateClient/([^/]+)", path)):
+            meta = load_users_meta()
+            username = self.resolve_integration_user(meta, match[1])
+            clients = self.integration_clients(data)
+            if username is None or meta[username].get("deletion_pending"):
+                return self.send_3xui_json(None, "Client not found", False, 404)
+            if len(clients) != 1:
+                return self.send_3xui_json(None, "Expected one client", False, 400)
+            client, record = clients[0], meta[username]
+            if client.get("email", username) != username or client.get("name", username) != username:
+                return self.send_3xui_json(None, "Client identity does not match", False, 400)
+            password = client.get("password")
+            if password is not None and not valid_protocol_secret(password):
+                return self.send_3xui_json(None, "Invalid client password", False, 400)
+            self.update_client_metadata(record, client)
+            if password is not None:
+                store_protocol_secret(record, password)
+            if password is not None or record.get("sync_pending"):
+                return self.sync_response(meta, username, "Client updated", integration=True)
+            save_users_meta(meta)
+            return self.send_3xui_json(None, "Client updated")
+
+        elif (match := re.fullmatch(r"/panel/api/inbounds/[0-9]+/delClient/([^/]+)", path)):
+            meta = load_users_meta()
+            username = self.resolve_integration_user(meta, match[1])
+            if username is None:
+                return self.send_3xui_json(None, "Client not found", False, 404)
+            return self.delete_record(meta, username, integration=True)
 
         # 3X-UI Onlines & LastOnline
         elif path in ["/panel/api/inbounds/onlines", "/panel/api/inbounds/lastOnline"]:
@@ -3203,14 +2497,15 @@ class APIHandler(BaseHTTPRequestHandler):
             return self.send_3xui_json(active_users)
 
         # 3X-UI Reset Client Traffic
-        elif "resetClientTraffic" in path or path in ["/panel/api/inbounds/resetAllTraffics", "/panel/api/inbounds/resetAllClientTraffics"]:
+        elif re.fullmatch(r"/panel/api/inbounds/[0-9]+/resetClientTraffic/[0-9a-f-]+", path) or path in ["/panel/api/inbounds/resetAllTraffics", "/panel/api/inbounds/resetAllClientTraffics"]:
             return self.send_3xui_json(None, "Traffic reset successfully", True)
 
         # API Token Regenerate
         elif path == "/api/token/regenerate":
             new_token = "3xui_" + secrets.token_hex(28)
-            CONFIG["api_token"] = new_token
-            save_config(CONFIG)
+            with CONFIG_LOCK:
+                save_config(dict(CONFIG, api_token=new_token))
+                CONFIG["api_token"] = new_token
             return self.send_json({
                 "success": True,
                 "api_token": new_token,
@@ -3221,31 +2516,121 @@ class APIHandler(BaseHTTPRequestHandler):
             return self.send_3xui_json(None, "Endpoint not found", False, 404)
         self.send_error_json("Endpoint not found", 404)
 
-    def do_DELETE(self):
-        url = urllib.parse.urlparse(self.path)
-        path = url.path.rstrip("/")
+    @staticmethod
+    def integration_clients(data):
+        try:
+            settings = data.get("settings", data)
+            if isinstance(settings, str):
+                settings = json.loads(settings)
+            if not isinstance(settings, dict):
+                return []
+            clients = settings.get("clients", [settings] if "email" in settings else [])
+            if isinstance(clients, list) and all(isinstance(client, dict) for client in clients):
+                return clients
+        except ValueError:
+            pass
+        return []
 
-        if not self.is_authenticated(url):
-            if path.startswith("/panel/api/"):
-                return self.send_3xui_json(None, "Unauthorized", False, 401)
+    @staticmethod
+    def resolve_integration_user(meta, client_id):
+        try:
+            return resolve_user(meta, uuid.UUID(client_id).hex)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def update_client_metadata(record, client):
+        for key in ("comment", "notes", "remark", "tgId"):
+            if key in client:
+                record["notes"] = str(client[key] or "").strip()
+                break
+        for key in ("tgId", "expiryTime", "totalGB", "limitIp"):
+            if key in client and isinstance(client[key], (str, int)):
+                record[key] = client[key]
+
+    def sync_response(self, meta, username, message, integration=False, created=False):
+        record = meta[username]
+        record["sync_pending"] = True
+        save_users_meta(meta)
+        errors = UnifiedUserManager.sync_user(meta, username)
+        if errors:
+            message = "Configuration saved. Service synchronization pending: " + ", ".join(errors)
+        status = 503 if errors else 201 if created else 200
+        if integration:
+            return self.send_3xui_json(None, message, not errors, status)
+        return self.send_json({
+            "success": not errors, "message": message, "error": message if errors else None,
+        }, status)
+
+    def delete_record(self, meta, username, integration=False):
+        record = meta[username]
+        record["deletion_pending"] = True
+        record.pop("subscription_digest", None)
+        record.pop("subscription_ciphertext", None)
+        return self.sync_response(meta, username, "User deleted", integration)
+
+    def update_settings(self, data):
+        if not get_session(self.session_token()):
             return self.send_error_json("Unauthorized", 401)
+        new_username = data.get("admin_username", CONFIG["admin_username"])
+        new_password = data.get("admin_password", "")
+        host = data.get("server_host_override") or get_server_ip()
+        panel = data.get("panel_path", get_panel_path())
+        if not isinstance(new_username, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,80}", new_username):
+            return self.send_error_json("Invalid administrator username")
+        if not isinstance(new_password, str) or (new_password and not valid_protocol_secret(new_password)):
+            return self.send_error_json("Invalid new password")
+        if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+            return self.send_error_json("Invalid server hostname")
+        if not valid_panel_path(panel):
+            return self.send_error_json("Invalid panel path")
+        changing_credentials = bool(new_password or new_username != CONFIG["admin_username"])
+        if changing_credentials:
+            client_ip = self.get_client_ip()
+            if not login_allowed(client_ip, CONFIG["admin_username"]):
+                return self.send_error_json("Too many verification attempts", 429)
+            if not verify_password(data.get("current_password"), CONFIG):
+                return self.send_error_json("Current administrator password is incorrect", 403)
+            record_login_success(client_ip, CONFIG["admin_username"])
+        updated = dict(CONFIG, admin_username=new_username, server_host_override=host, panel_path=panel)
+        if new_password:
+            set_admin_password(updated, new_password)
+        if changing_credentials:
+            with SESSIONS_LOCK:
+                save_config(updated)
+                CONFIG.update(updated)
+                if new_password:
+                    CONFIG.pop("admin_salt", None)
+                SESSIONS.clear()
+        else:
+            save_config(updated)
+            CONFIG.update(updated)
+        return self.send_json({
+            "success": True, "panel_path": panel, "sign_in_again": changing_credentials,
+            "message": "Settings saved successfully",
+        })
 
-        if path.startswith("/api/users/"):
-            uname = path.split("/")[3]
-            try:
-                meta = load_users_meta()
-                if uname in meta:
-                    del meta[uname]
-                    save_users_meta(meta)
-                UnifiedUserManager.delete_user(uname)
-                return self.send_json({
-                    "success": True,
-                    "message": f"User '{uname}' removed from all services"
-                })
-            except Exception as e:
-                return self.send_error_json(f"Failed to delete user: {e}", 500)
+    def do_DELETE(self):
+        try:
+            url = urllib.parse.urlparse(self.path)
+        except ValueError:
+            return self.send_error_json("Invalid request target", 400)
+        if url.query:
+            return self.send_error_json("Query parameters are not accepted here", 400)
+        if not self.authorize_change(url.path):
+            return
+        match = re.fullmatch(r"/api/users/([^/]+)", url.path)
+        if not match:
+            return self.send_error_json("Endpoint not found", 404)
+        with USER_CHANGES_LOCK:
+            if not get_session(self.session_token()):
+                return self.send_error_json("Unauthorized", 401)
+            meta = load_users_meta()
+            username = resolve_user(meta, match[1])
+            if username is None:
+                return self.send_error_json("User not found", 404)
+            return self.delete_record(meta, username)
 
-        self.send_error_json("Endpoint not found", 404)
 
 def server_host_url(host: str) -> str:
     return host
@@ -3269,4 +2654,40 @@ def run_server():
         server.server_close()
 
 if __name__ == "__main__":
-    run_server()
+    parser = argparse.ArgumentParser(description="SmartiWay panel and offline credential management")
+    parser.add_argument("command", nargs="?", default="serve",
+                        choices=["serve", "init-admin", "reset-admin", "migrate-credentials"])
+    options = parser.parse_args()
+    if options.command in ("init-admin", "reset-admin"):
+        initialized = bool(CONFIG.get("admin_password_hash"))
+        if initialized != (options.command == "reset-admin"):
+            parser.error("Use init-admin for a new instance and reset-admin for an existing instance.")
+        password = getpass.getpass("New administrator password: ")
+        if not valid_protocol_secret(password) or password != getpass.getpass("Confirm password: "):
+            parser.error("Use 10–256 characters without control characters and confirm the password.")
+        if not initialized:
+            if load_users_meta():
+                parser.error("Migrate existing user data before initializing this instance.")
+            VAULT.initialize()
+        set_admin_password(CONFIG, password)
+        CONFIG["api_token"] = "3xui_" + secrets.token_hex(28)
+        save_config(CONFIG)
+        print("Administrator credentials saved. Restart the panel to apply them.")
+    elif options.command == "migrate-credentials":
+        if not load_users_meta():
+            VAULT.initialize()
+        try:
+            print(f"Migrated {migrate_credentials()} user record(s).")
+        except (ValueError, KeyError) as error:
+            parser.error(str(error))
+    else:
+        try:
+            if not CONFIG.get("admin_password_hash") or (
+                not CONFIG["admin_password_hash"].startswith("$argon2id$") and verify_password("admin", CONFIG)
+            ):
+                raise ValueError("Configure administrator credentials with init-admin or reset-admin.")
+            validate_runtime_config()
+            validate_user_store(load_users_meta())
+        except (ValueError, KeyError) as error:
+            parser.error(str(error))
+        run_server()

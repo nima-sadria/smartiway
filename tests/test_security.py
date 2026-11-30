@@ -1,0 +1,230 @@
+import asyncio
+import hashlib
+import http.client
+import importlib
+import io
+import json
+import secrets
+import ssl
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from contextlib import ExitStack, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import yaml
+
+import app
+from security_storage import CredentialVault
+
+
+class SecurityTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.store = directory / "users.json"
+        self.config = directory / "config.json"
+        self.vault = CredentialVault(directory / "vault" / "key")
+        self.vault.initialize()
+        self.admin_password = secrets.token_urlsafe(20)
+        self.integration = secrets.token_urlsafe(32)
+        self.user_password = secrets.token_urlsafe(20) + ':"'
+        self.log = stack.enter_context(redirect_stdout(io.StringIO()))
+        stack.enter_context(patch.multiple(
+            app, USERS_META_FILE=self.store, CONFIG_FILE=self.config, VAULT=self.vault,
+            SESSIONS={}, LOGIN_ATTEMPTS={},
+            CONFIG=dict(app.DEFAULT_CONFIG, api_token=self.integration, manage_ssh=False),
+        ))
+        stack.enter_context(patch.object(app.SmtpTunnelManager, "CONFIG_PATH", directory / "smtp.yaml"))
+        stack.enter_context(patch("app.shutil.which", return_value=None))
+        stack.enter_context(patch.object(app.MitaCLI, "get_config", return_value={
+            "users": [], "portBindings": [{"port": 9000, "protocol": "TCP"}],
+        }))
+        stack.enter_context(patch.object(app.MitaCLI, "get_users_stats", return_value={}))
+        self.service = stack.enter_context(patch.object(app.MitaCLI, "apply_user"))
+        stack.enter_context(patch.object(app.MitaCLI, "delete_user"))
+        app.set_admin_password(app.CONFIG, self.admin_password)
+        app.save_config(app.CONFIG)
+
+        self.server = app.ThreadedHTTPServer(("127.0.0.1", 0), app.APIHandler)
+        stack.callback(self.server.server_close)
+        self.port = self.server.server_address[1]
+        self.origin = f"http://localhost:{self.port}"
+        app.CONFIG.update(public_origin=self.origin, server_host_override="localhost")
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        stack.callback(self.thread.join)
+        stack.callback(self.server.shutdown)
+
+    def request(self, method, path, body=None, **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                body = json.dumps(body)
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            connection.close()
+
+    def sign_in(self):
+        status, headers, content = self.request(
+            "POST", "/api/auth/login", {"username": "admin", "password": self.admin_password},
+            Origin=self.origin,
+        )
+        self.assertEqual(status, 200, content)
+        return {
+            "Cookie": headers["Set-Cookie"].split(";", 1)[0],
+            "X-CSRF-Token": json.loads(content)["csrf_token"],
+            "Origin": self.origin,
+        }
+
+    def add_user(self, headers):
+        status, _, content = self.request(
+            "POST", "/api/users", {"name": "sample_user", "password": self.user_password}, **headers,
+        )
+        self.assertEqual(status, 201, content)
+        status, _, content = self.request("GET", "/api/users", **headers)
+        self.assertEqual(status, 200)
+        user = json.loads(content)["users"][0]
+        self.assertNotIn("password", user)
+        self.assertNotIn("sub_token", user)
+        self.assertNotIn(self.user_password, self.store.read_text(encoding="utf-8"))
+        return user["id"]
+
+    def test_legacy_migration_is_private_and_repeatable(self):
+        legacy_token = secrets.token_hex(12)
+        app.save_users_meta({"sample_user": {"password": self.user_password, "sub_token": legacy_token}})
+        self.assertEqual(app.migrate_credentials(), 1)
+        contents = self.store.read_text(encoding="utf-8")
+        record = json.loads(contents)["sample_user"]
+        self.assertEqual(app.protocol_secret(record), self.user_password)
+        self.assertNotIn(self.user_password, contents)
+        self.assertNotIn(legacy_token, contents)
+        backup = Path(str(self.store) + ".migration.enc")
+        self.assertNotIn(self.user_password, backup.read_text(encoding="utf-8"))
+        self.assertEqual(app.migrate_credentials(), 0)
+        self.assertEqual(self.store.read_text(encoding="utf-8"), contents)
+        self.vault.path.unlink()
+        with self.assertRaisesRegex(ValueError, "Credential key is missing"):
+            app.migrate_credentials()
+
+    def test_admin_password_change_requires_reauthentication_and_invalidates_sessions(self):
+        salt = secrets.token_hex(16)
+        app.CONFIG.update(
+            admin_password_hash=hashlib.pbkdf2_hmac(
+                "sha256", self.admin_password.encode(), salt.encode(), 100000,
+            ).hex(),
+            admin_salt=salt,
+        )
+        headers = self.sign_in()
+        self.assertTrue(app.load_config()["admin_password_hash"].startswith("$argon2id$"))
+        new_password = secrets.token_urlsafe(20)
+        payload = {"admin_password": new_password}
+        self.assertEqual(self.request("POST", "/api/settings", payload)[0], 401)
+        self.assertEqual(self.request("POST", "/api/settings", payload, Cookie=headers["Cookie"])[0], 403)
+        self.assertEqual(self.request(
+            "POST", "/api/settings", payload, Authorization="Bearer " + self.integration,
+        )[0], 401)
+        self.assertEqual(self.request("POST", "/api/settings", payload, **headers)[0], 403)
+        payload["current_password"] = self.admin_password
+        self.assertEqual(self.request(
+            "POST", "/api/settings", payload, **dict(headers, Origin="https://other.invalid"),
+        )[0], 403)
+        self.assertEqual(self.request("POST", "/api/settings", payload, **headers)[0], 200)
+        self.assertEqual(self.request("GET", "/api/users", **headers)[0], 401)
+        self.admin_password = new_password
+        self.sign_in()
+
+    def test_subscription_rotation_and_log_redaction(self):
+        headers = self.sign_in()
+        user_id = self.add_user(headers)
+        endpoint = f"/api/users/{user_id}"
+        _, _, content = self.request("GET", endpoint + "/config", **headers)
+        config = json.loads(content)["config"]
+        sub_url = urllib.parse.urlsplit(config["subscription"]["url"])
+        token = sub_url.path.split("/")[-1]
+        self.assertNotIn("sample_user", sub_url.geturl())
+        self.assertFalse(sub_url.query)
+        self.assertEqual(self.request("GET", endpoint + "/config")[0], 401)
+        status, response_headers, content = self.request("GET", sub_url.path, **{"User-Agent": "Mihomo"})
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers["Cache-Control"], "no-store")
+        self.assertEqual(yaml.safe_load(content)["proxies"][0]["password"], self.user_password)
+        self.assertEqual(self.request("GET", sub_url.path + "?format=raw")[0], 410)
+        self.assertEqual(self.request("GET", "/sub/sample_user?token=old")[0], 400)
+        self.assertEqual(self.request("POST", endpoint + "/subscription", {"action": "rotate"}, **headers)[0], 200)
+        self.assertEqual(self.request("GET", sub_url.path)[0], 404)
+        self.assertEqual(self.request("POST", endpoint + "/subscription", {"action": "revoke"}, **headers)[0], 200)
+        status, _, content = self.request("GET", endpoint + "/config", **headers)
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(content)["config"]["subscription"]["url"])
+        log = self.log.getvalue()
+        self.assertNotIn("sample_user", log)
+        self.assertNotIn(token, log)
+        self.assertNotIn(self.user_password, log)
+
+    def test_scoped_integration_and_pending_sync(self):
+        headers = self.sign_in()
+        user_id = self.add_user(headers)
+        bearer = {"Authorization": "Bearer " + self.integration}
+        self.assertEqual(self.request("GET", "/panel/api/inbounds/list", **bearer)[0], 200)
+        self.assertEqual(self.request("GET", "/api/token", **bearer)[0], 401)
+        unknown = "0" * 32
+        self.assertEqual(self.request(
+            "POST", f"/api/users/{unknown}/password", {"password": self.user_password}, **headers,
+        )[0], 404)
+        self.assertEqual(len(app.load_users_meta()), 1)
+        self.service.side_effect = RuntimeError("Simulated service failure")
+        result = self.request(
+            "POST", f"/panel/api/inbounds/updateClient/{user_id}",
+            {"email": "sample_user", "password": secrets.token_urlsafe(20)}, **bearer,
+        )
+        self.assertEqual(result[0], 503)
+        self.assertTrue(app.load_users_meta()["sample_user"]["sync_pending"])
+        self.service.side_effect = None
+        self.assertEqual(self.request("POST", f"/api/users/{user_id}/sync", {}, **headers)[0], 200)
+        self.assertFalse(app.load_users_meta()["sample_user"].get("sync_pending", False))
+
+    def test_login_ignores_untrusted_ip_headers_and_rejects_public_recovery(self):
+        self.assertEqual(self.request("POST", "/api/auth/recover", {})[0], 401)
+        payload = {"username": "admin", "password": secrets.token_urlsafe(20)}
+        for index in range(app.MAX_LOGIN_FAILURES):
+            headers = {"X-Real-IP": f"192.0.2.{index + 1}"}
+            self.assertEqual(self.request("POST", "/api/auth/login", payload, **headers)[0], 401)
+        self.assertEqual(self.request("POST", "/api/auth/login", payload)[0], 429)
+
+
+class SmtpTlsTests(unittest.TestCase):
+    def test_tls_verification_uses_system_trust_and_rejects_missing_explicit_ca(self):
+        directory = Path(__file__).resolve().parent.parent / "smtp-tunnel"
+        with patch.object(sys, "path", [str(directory), *sys.path]):
+            client = importlib.import_module("client")
+
+        async def verify_context():
+            tunnel = client.TunnelClient(SimpleNamespace(server_host="smtp.example.test"))
+            tunnel.writer = Mock()
+            tunnel.reader = Mock()
+            loop = Mock(start_tls=AsyncMock())
+            with patch.object(client.asyncio, "get_event_loop", return_value=loop):
+                await tunnel._upgrade_tls()
+            _, _, context = loop.start_tls.call_args.args
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(loop.start_tls.call_args.kwargs["server_hostname"], "smtp.example.test")
+            with tempfile.TemporaryDirectory() as temporary:
+                tunnel.ca_cert = str(Path(temporary) / "missing.pem")
+                with self.assertRaises(FileNotFoundError):
+                    await tunnel._upgrade_tls()
+
+        asyncio.run(verify_context())
+
+
+if __name__ == "__main__":
+    unittest.main()

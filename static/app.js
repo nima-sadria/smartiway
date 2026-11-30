@@ -2,6 +2,7 @@
 
 let currentUserList = [];
 let currentConfig = null;
+let configRequest = 0;
 let activeDeleteUsername = null;
 let activeEditPwdUsername = null;
 let toastTimer = null;
@@ -120,20 +121,15 @@ function formatBytes(bytes) {
 
 function generatePassword(length = 12) {
   const charset = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  let pwd = '';
-  const cryptoObj = window.crypto || window.msCrypto;
-  if (cryptoObj && cryptoObj.getRandomValues) {
-    const values = new Uint32Array(length);
-    cryptoObj.getRandomValues(values);
-    for (let i = 0; i < length; i++) {
-      pwd += charset[values[i] % charset.length];
-    }
-  } else {
-    for (let i = 0; i < length; i++) {
-      pwd += charset[Math.floor(Math.random() * charset.length)];
+  let password = '';
+  const bytes = new Uint8Array(length);
+  while (password.length < length) {
+    window.crypto.getRandomValues(bytes);
+    for (const byte of bytes) {
+      if (byte < 248 && password.length < length) password += charset[byte % charset.length];
     }
   }
-  return pwd;
+  return password;
 }
 
 // ==========================================
@@ -187,6 +183,8 @@ function copyToClipboard(text, message) {
 // ==========================================
 // API Request Helper
 // ==========================================
+let csrfToken = '';
+
 async function apiCall(endpoint, method = 'GET', data = null) {
   const options = {
     method,
@@ -195,19 +193,25 @@ async function apiCall(endpoint, method = 'GET', data = null) {
     },
     credentials: 'same-origin'
   };
-  if (data) {
-    options.body = JSON.stringify(data);
+  if (method !== 'GET' && csrfToken) options.headers['X-CSRF-Token'] = csrfToken;
+  if (data || method === 'POST') {
+    options.body = JSON.stringify(data || {});
   }
 
   const res = await fetch(endpoint, options);
   if (res.status === 401 && !endpoint.includes('/api/auth/me') && !endpoint.includes('/api/auth/login')) {
+    csrfToken = '';
     showLoginView();
     throw new Error('Session expired. Please sign in again.');
   }
   const json = await res.json();
   if (!res.ok) {
-    throw new Error(json.error || `Request failed (${res.status})`);
+    const error = new Error(json.error || 'Request failed (' + res.status + ')');
+    error.status = res.status;
+    throw error;
   }
+  if (typeof json.csrf_token === 'string') csrfToken = json.csrf_token;
+  if (endpoint === '/api/auth/logout') csrfToken = '';
   return json;
 }
 
@@ -229,6 +233,7 @@ async function checkAuth() {
 }
 
 function showLoginView() {
+  closeModal('modal-config');
   document.getElementById('login-view')?.classList.remove('hidden');
   document.getElementById('dashboard-view')?.classList.add('hidden');
 }
@@ -252,6 +257,7 @@ function openModal(modalId) {
 }
 
 function closeModal(modalId) {
+  if (modalId === 'modal-config') clearConfigModal();
   const el = document.getElementById(modalId);
   if (!el) return;
   el.classList.remove('active');
@@ -318,60 +324,6 @@ async function loadStatus() {
   } catch (err) {
     console.error('Failed to load status:', err);
   }
-}
-
-// Password Reveal Timers & State Store
-const revealTimers = {};
-
-function revealPassword(username) {
-  const user = currentUserList.find(u => u.name === username);
-  if (!user) return;
-  const valEl = document.getElementById(`pwd-val-${username}`);
-  const iconEl = document.getElementById(`reveal-icon-${username}`);
-  const textEl = document.getElementById(`reveal-text-${username}`);
-  if (!valEl) return;
-
-  const isRevealed = valEl.getAttribute('data-revealed') === 'true';
-  if (isRevealed) {
-    hidePassword(username);
-    return;
-  }
-
-  // Reveal password
-  valEl.textContent = user.password || '(None)';
-  valEl.setAttribute('data-revealed', 'true');
-  if (iconEl) iconEl.textContent = '🙈';
-  if (textEl) textEl.textContent = 'Hide';
-
-  if (revealTimers[username]) clearTimeout(revealTimers[username]);
-  revealTimers[username] = setTimeout(() => {
-    hidePassword(username);
-  }, 10000);
-}
-
-function hidePassword(username) {
-  if (revealTimers[username]) {
-    clearTimeout(revealTimers[username]);
-    delete revealTimers[username];
-  }
-  const valEl = document.getElementById(`pwd-val-${username}`);
-  const iconEl = document.getElementById(`reveal-icon-${username}`);
-  const textEl = document.getElementById(`reveal-text-${username}`);
-  if (valEl) {
-    valEl.textContent = '••••••••';
-    valEl.setAttribute('data-revealed', 'false');
-  }
-  if (iconEl) iconEl.textContent = '👁️';
-  if (textEl) textEl.textContent = 'Reveal';
-}
-
-function copyUserPassword(username) {
-  const user = currentUserList.find(u => u.name === username);
-  if (!user || !user.password) {
-    showToast('No password set for user', 'error');
-    return;
-  }
-  copyToClipboard(user.password, `Password for ${username} copied to clipboard!`);
 }
 
 function toggleUserMenu(username) {
@@ -525,24 +477,7 @@ function renderUsers(users) {
             </div>
           </div>
 
-          <!-- Password Row: Masked by default, Reveal (10s auto-hide) & Copy -->
-          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs flex items-center justify-between gap-2">
-            <div class="min-w-0 flex items-center gap-2">
-              <span class="text-slate-400 text-xs uppercase tracking-wider font-semibold">Password</span>
-              <span id="pwd-val-${safeName}" data-revealed="false" class="font-mono text-amber-400 font-bold select-all truncate">••••••••</span>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" data-action="reveal-pwd" data-user="${safeName}" aria-label="Reveal password for ${safeName}" class="min-touch px-2.5 py-1.5 min-h-[44px] rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-300 text-xs font-semibold flex items-center gap-1 transition cursor-pointer">
-                <span id="reveal-icon-${safeName}" class="pointer-events-none">👁️</span>
-                <span id="reveal-text-${safeName}" class="pointer-events-none text-xs">Reveal</span>
-              </button>
-              <button type="button" data-action="copy-pwd" data-user="${safeName}" aria-label="Copy password for ${safeName}" class="min-touch px-2.5 py-1.5 min-h-[44px] rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-blue-400 text-xs font-semibold flex items-center gap-1 transition cursor-pointer">
-                <span class="pointer-events-none">📋</span>
-                <span class="pointer-events-none text-xs">Copy</span>
-              </button>
-            </div>
-          </div>
-
+          ${u.sync_pending ? `<button type="button" data-action="sync" data-user="${safeName}" title="${escapeHtml((u.sync_errors || []).join(", "))}" class="rounded-lg bg-amber-900/60 p-2 text-xs text-amber-200">Retry service synchronization</button>` : ''}
           <!-- Usage 1D / 7D / 30D Stats: Labelled, Aligned, >= 12px -->
           <div class="grid grid-cols-3 gap-2 text-center text-xs">
             <div class="p-2.5 bg-slate-900/50 rounded-xl border border-slate-800">
@@ -594,7 +529,7 @@ function renderUsers(users) {
 }
 
 // Delegated click handler for user actions (Cards & Table)
-function handleUserActionClick(e) {
+async function handleUserActionClick(e) {
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
   const action = btn.getAttribute('data-action');
@@ -610,10 +545,17 @@ function handleUserActionClick(e) {
   } else if (action === 'delete') {
     closeAllUserMenus();
     openDeleteModal(username);
-  } else if (action === 'reveal-pwd') {
-    revealPassword(username);
-  } else if (action === 'copy-pwd') {
-    copyUserPassword(username);
+  } else if (action === 'sync') {
+    btn.disabled = true;
+    try {
+      const res = await apiCall(userEndpoint(username, '/sync'), 'POST', {});
+      showToast(res.message, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      await loadUsers();
+    }
   } else if (action === 'toggle-menu') {
     toggleUserMenu(username);
   }
@@ -644,6 +586,7 @@ async function openSettingsModal() {
     const res = await apiCall('/api/settings');
     document.getElementById('settings-admin-username').value = res.admin_username || 'admin';
     document.getElementById('settings-admin-password').value = '';
+    document.getElementById('settings-current-password').value = '';
     document.getElementById('settings-server-override').value = res.server_host_override || '';
     const pathEl = document.getElementById('settings-panel-path');
     if (pathEl) pathEl.value = res.panel_path || '/portal';
@@ -671,7 +614,7 @@ async function reloadServices() {
 
 async function logoutPanel() {
   try {
-    await apiCall('/api/auth/logout', 'POST');
+    await apiCall('/api/auth/logout', 'POST', {});
   } catch (err) {
     // ignore
   }
@@ -765,7 +708,35 @@ window.nginxAction = nginxAction;
 // ==========================================
 // Config & Share Modal (Universal Multi-Protocol)
 // ==========================================
+function userEndpoint(username, suffix = '') {
+  const user = currentUserList.find(entry => entry.name === username);
+  if (!user?.id) throw new Error('User not found');
+  return '/api/users/' + encodeURIComponent(user.id) + suffix;
+}
+
+function clearConfigModal() {
+  currentConfig = null;
+  ++configRequest;
+  const contentIds = [
+    'config-singbox-json', 'config-mieru-json', 'config-clash-yaml', 'config-client-json',
+    'config-smtp-yaml', 'tunnel-user-display', 'tunnel-pass-display',
+    'config-sshuttle-cmd-22', 'config-sshuttle-cmd-2222', 'sub-qr-container',
+  ];
+  for (const id of contentIds) document.getElementById(id)?.replaceChildren();
+  const link = document.getElementById('config-sub-link');
+  if (link) link.value = '';
+  for (const id of ['btn-open-sub-web', 'btn-download-smtp-zip']) {
+    document.getElementById(id)?.removeAttribute('href');
+  }
+  for (const id of ['btn-copy-sub-link', 'btn-revoke-subscription']) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = true;
+  }
+}
+
 async function openConfigModal(username, initialTab = 'sub') {
+  clearConfigModal();
+  const request = configRequest;
   const unameEl = document.getElementById('config-modal-username');
   if (unameEl) unameEl.textContent = username;
   openModal('modal-config');
@@ -773,7 +744,8 @@ async function openConfigModal(username, initialTab = 'sub') {
   switchTab(initialTab || 'sub');
 
   try {
-    const res = await apiCall(`/api/users/${encodeURIComponent(username)}/config`);
+    const res = await apiCall(userEndpoint(username, '/config'));
+    if (request !== configRequest) return;
     currentConfig = res.config;
 
     // 0. Universal Subscription
@@ -781,18 +753,17 @@ async function openConfigModal(username, initialTab = 'sub') {
       const subLinkEl = document.getElementById('config-sub-link');
       if (subLinkEl) subLinkEl.value = currentConfig.subscription.url;
 
-      const btnImportClash = document.getElementById('btn-import-clash');
-      if (btnImportClash) btnImportClash.href = currentConfig.subscription.clash_import;
-
-      const btnImportShadowrocket = document.getElementById('btn-import-shadowrocket');
-      if (btnImportShadowrocket) btnImportShadowrocket.href = currentConfig.subscription.shadowrocket_import;
-
       const btnOpenSubWeb = document.getElementById('btn-open-sub-web');
-      if (btnOpenSubWeb) btnOpenSubWeb.href = currentConfig.subscription.url;
+      if (btnOpenSubWeb) {
+        btnOpenSubWeb.hidden = !currentConfig.subscription.url;
+        btnOpenSubWeb.href = currentConfig.subscription.url || '#';
+      }
+      document.getElementById('btn-copy-sub-link').disabled = !currentConfig.subscription.url;
+      document.getElementById('btn-revoke-subscription').disabled = !currentConfig.subscription.url;
 
       const subQrContainer = document.getElementById('sub-qr-container');
-      if (subQrContainer && typeof QRCode !== 'undefined') {
-        subQrContainer.innerHTML = '';
+      if (subQrContainer) subQrContainer.replaceChildren();
+      if (subQrContainer && currentConfig.subscription.url && typeof QRCode !== 'undefined') {
         new QRCode(subQrContainer, {
           text: currentConfig.subscription.url,
           width: 165,
@@ -804,40 +775,24 @@ async function openConfigModal(username, initialTab = 'sub') {
       }
     }
 
-    // 1. Multi-Protocol URIs (including HTTPS Proxy on 8448)
-    const vlessEl = document.getElementById('config-vless-link');
-    if (vlessEl) vlessEl.textContent = currentConfig.vless_link || '';
-
-    const trojanEl = document.getElementById('config-trojan-link');
-    if (trojanEl) trojanEl.textContent = currentConfig.trojan_link || '';
-
-    const vmessEl = document.getElementById('config-vmess-link');
-    if (vmessEl) vmessEl.textContent = currentConfig.vmess_link || '';
-
-    const httpsProxyEl = document.getElementById('config-https-proxy-link');
-    if (httpsProxyEl) httpsProxyEl.textContent = currentConfig.https_proxy_link || '';
-
-    const ssEl = document.getElementById('config-ss-link');
-    if (ssEl) ssEl.textContent = currentConfig.ss_link || '';
-
-    const sshEl = document.getElementById('config-ssh-link');
-    if (sshEl) sshEl.textContent = `${currentConfig.ssh_link_22 || ''}\n${currentConfig.ssh_link_2222 || ''}`;
+    document.getElementById('config-singbox-json').textContent = currentConfig.singbox_json;
+    document.getElementById('config-mieru-json').textContent = currentConfig.client_json;
 
     // 1.5 WhatsApp Proxy
     if (currentConfig.whatsapp_proxy) {
       const wa = currentConfig.whatsapp_proxy;
       const waLinkEl = document.getElementById('config-wa-link');
-      if (waLinkEl) waLinkEl.textContent = wa.wa_me_link || '';
+      if (waLinkEl) waLinkEl.textContent = wa.wa_link || '';
       const waHostEl = document.getElementById('wa-host-display');
       if (waHostEl) waHostEl.textContent = wa.host || 'irtouk.uk';
       const btnOpenWa = document.getElementById('btn-open-wa-link');
-      if (btnOpenWa) btnOpenWa.href = wa.wa_me_link || '#';
+      if (btnOpenWa) btnOpenWa.href = wa.wa_link || '#';
 
       const waQrContainer = document.getElementById('wa-qr-container');
-      if (waQrContainer && wa.wa_me_link && typeof QRCode !== 'undefined') {
+      if (waQrContainer && wa.wa_link && typeof QRCode !== 'undefined') {
         waQrContainer.innerHTML = '';
         new QRCode(waQrContainer, {
-          text: wa.wa_me_link,
+          text: wa.wa_link,
           width: 155,
           height: 155,
           colorDark: '#000000',
@@ -859,10 +814,6 @@ async function openConfigModal(username, initialTab = 'sub') {
       const payloadEl = document.getElementById('tunnel-payload-display');
       if (payloadEl) payloadEl.textContent = h.payload || '';
     }
-
-    // 3. Mieru Links & Clash Snippet
-    const simpleLinkEl = document.getElementById('config-simple-link');
-    if (simpleLinkEl) simpleLinkEl.value = currentConfig.simple_link || '';
 
     const clashYamlEl = document.getElementById('config-clash-yaml');
     if (clashYamlEl) clashYamlEl.textContent = currentConfig.clash_yaml || '';
@@ -888,19 +839,6 @@ async function openConfigModal(username, initialTab = 'sub') {
       if (downloadZip) downloadZip.href = currentConfig.smtp_tunnel.download_url || '#';
     }
 
-    // 6. Render Mieru QR Code
-    const qrContainer = document.getElementById('qr-container');
-    if (qrContainer && currentConfig.simple_link && typeof QRCode !== 'undefined') {
-      qrContainer.innerHTML = '';
-      new QRCode(qrContainer, {
-        text: currentConfig.simple_link,
-        width: 170,
-        height: 170,
-        colorDark: '#000000',
-        colorLight: '#ffffff',
-        correctLevel: QRCode.CorrectLevel.M
-      });
-    }
   } catch (err) {
     showToast('Failed to generate configuration: ' + err.message, 'error');
   }
@@ -934,7 +872,7 @@ function openEditPasswordModal(username) {
   const userObj = currentUserList.find(u => u.name === username);
   const pwdInput = document.getElementById('edit-new-password');
   if (pwdInput) {
-    pwdInput.value = (userObj && userObj.password) ? userObj.password : generatePassword(12);
+    pwdInput.value = '';
     pwdInput.type = 'password';
   }
   const toggleBtn = document.querySelector('.btn-toggle-pwd[data-target="edit-new-password"]');
@@ -1091,7 +1029,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('form-add-user')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = document.getElementById('add-username').value.trim();
-    const password = document.getElementById('add-password').value.trim();
+    const password = document.getElementById('add-password').value;
     const notes = document.getElementById('add-notes').value.trim();
 
     const submitBtn = document.getElementById('btn-submit-add-user');
@@ -1113,6 +1051,10 @@ document.addEventListener('DOMContentLoaded', () => {
       openConfigModal(name, 'sub');
     } catch (err) {
       showToast(err.message, 'error');
+      if (err.status === 503) {
+        closeModal('modal-add-user');
+        await loadUsers();
+      }
     } finally {
       submitBtn.disabled = false;
       submitBtn.innerHTML = '<span>Create User</span>';
@@ -1130,38 +1072,8 @@ document.addEventListener('DOMContentLoaded', () => {
     copyToClipboard(text, 'Universal subscription URL copied!');
   });
 
-  document.getElementById('btn-copy-vless')?.addEventListener('click', () => {
-    const text = currentConfig?.vless_link || document.getElementById('config-vless-link')?.textContent;
-    copyToClipboard(text, 'VLESS link copied!');
-  });
-
-  document.getElementById('btn-copy-trojan')?.addEventListener('click', () => {
-    const text = currentConfig?.trojan_link || document.getElementById('config-trojan-link')?.textContent;
-    copyToClipboard(text, 'Trojan link copied!');
-  });
-
-  document.getElementById('btn-copy-vmess')?.addEventListener('click', () => {
-    const text = currentConfig?.vmess_link || document.getElementById('config-vmess-link')?.textContent;
-    copyToClipboard(text, 'VMess link copied!');
-  });
-
-  document.getElementById('btn-copy-https-proxy')?.addEventListener('click', () => {
-    const text = currentConfig?.https_proxy_link || document.getElementById('config-https-proxy-link')?.textContent;
-    copyToClipboard(text, 'HTTPS Proxy (Port 8448 TLS) link copied!');
-  });
-
-  document.getElementById('btn-copy-ss')?.addEventListener('click', () => {
-    const text = currentConfig?.ss_link || document.getElementById('config-ss-link')?.textContent;
-    copyToClipboard(text, 'Shadowsocks link copied!');
-  });
-
-  document.getElementById('btn-copy-ssh-link')?.addEventListener('click', () => {
-    const text = currentConfig ? `${currentConfig.ssh_link_22}\n${currentConfig.ssh_link_2222}` : document.getElementById('config-ssh-link')?.textContent;
-    copyToClipboard(text, 'SSH tunnel links copied!');
-  });
-
   document.getElementById('btn-copy-wa-link')?.addEventListener('click', () => {
-    const text = currentConfig?.whatsapp_proxy?.wa_me_link || document.getElementById('config-wa-link')?.textContent;
+    const text = currentConfig?.whatsapp_proxy?.wa_link || document.getElementById('config-wa-link')?.textContent;
     copyToClipboard(text, 'WhatsApp Proxy link copied!');
   });
 
@@ -1185,10 +1097,24 @@ document.addEventListener('DOMContentLoaded', () => {
     copyToClipboard(text, 'HTTP Injector payload copied!');
   });
 
-  document.getElementById('btn-copy-simple-link')?.addEventListener('click', () => {
-    const text = document.getElementById('config-simple-link')?.value;
-    copyToClipboard(text, 'Mieru share link copied!');
+  document.getElementById('btn-copy-singbox')?.addEventListener('click', () => {
+    copyToClipboard(currentConfig?.singbox_json, 'sing-box outbounds copied');
   });
+  document.getElementById('btn-copy-mieru')?.addEventListener('click', () => {
+    copyToClipboard(currentConfig?.client_json, 'Mieru configuration copied');
+  });
+  for (const action of ['rotate', 'revoke']) {
+    document.getElementById('btn-' + action + '-subscription')?.addEventListener('click', async () => {
+      const username = currentConfig?.username;
+      if (!username || !window.confirm('The previous subscription link will stop working. Continue?')) return;
+      try {
+        await apiCall(userEndpoint(username, '/subscription'), 'POST', { action });
+        await openConfigModal(username);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
 
   document.getElementById('btn-copy-clash')?.addEventListener('click', () => {
     const text = document.getElementById('config-clash-yaml')?.textContent;
@@ -1226,7 +1152,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `mieru-${currentConfig.username}.json`;
+    a.download = 'smartiway-mieru.json';
     a.click();
     URL.revokeObjectURL(url);
     showToast('Downloaded Mieru JSON config!', 'success');
@@ -1258,11 +1184,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('form-edit-pwd')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const password = document.getElementById('edit-new-password').value.trim();
+    const password = document.getElementById('edit-new-password').value;
     const notes = document.getElementById('edit-user-notes')?.value.trim() || '';
-    if (!password || !activeEditPwdUsername) return;
+    if (!activeEditPwdUsername) return;
 
-    if (password.length < 10) {
+    if (password && password.length < 10) {
       showToast('Password must be at least 10 characters long', 'error');
       return;
     }
@@ -1271,12 +1197,16 @@ document.addEventListener('DOMContentLoaded', () => {
     submitBtn.disabled = true;
 
     try {
-      const res = await apiCall(`/api/users/${encodeURIComponent(activeEditPwdUsername)}/password`, 'POST', { password, notes });
+      const res = await apiCall(userEndpoint(activeEditPwdUsername, '/password'), 'POST', { password, notes });
       showToast(res.message, 'success');
       closeModal('modal-edit-pwd');
       await refreshDashboard();
     } catch (err) {
       showToast(err.message, 'error');
+      if (err.status === 503) {
+        closeModal('modal-edit-pwd');
+        await loadUsers();
+      }
     } finally {
       submitBtn.disabled = false;
     }
@@ -1289,12 +1219,16 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.disabled = true;
 
     try {
-      const res = await apiCall(`/api/users/${encodeURIComponent(activeDeleteUsername)}`, 'DELETE');
+      const res = await apiCall(userEndpoint(activeDeleteUsername), 'DELETE');
       showToast(res.message, 'success');
       closeModal('modal-delete');
       await refreshDashboard();
     } catch (err) {
       showToast(err.message, 'error');
+      if (err.status === 503) {
+        closeModal('modal-delete');
+        await loadUsers();
+      }
     } finally {
       btn.disabled = false;
     }
@@ -1338,7 +1272,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('form-settings')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const admin_username = document.getElementById('settings-admin-username').value.trim();
-    const admin_password = document.getElementById('settings-admin-password').value.trim();
+    const admin_password = document.getElementById('settings-admin-password').value;
     const server_host_override = document.getElementById('settings-server-override').value.trim();
     const panel_path = document.getElementById('settings-panel-path')?.value.trim() || '/portal';
 
@@ -1354,11 +1288,17 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await apiCall('/api/settings', 'POST', {
         admin_username,
         admin_password,
+        current_password: document.getElementById('settings-current-password').value,
         server_host_override,
         panel_path
       });
       showToast(res.message, 'success');
       closeModal('modal-settings');
+      if (res.sign_in_again) {
+        csrfToken = '';
+        window.location.assign('/');
+        return;
+      }
       await refreshDashboard();
     } catch (err) {
       showToast(err.message, 'error');
@@ -1374,7 +1314,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const userEl = document.getElementById('login-username');
     const passEl = document.getElementById('login-password');
     const username = userEl ? userEl.value.trim() : '';
-    const password = passEl ? passEl.value.trim() : '';
+    const password = passEl ? passEl.value : '';
     if (passEl) passEl.value = '';
     const errBox = document.getElementById('login-error');
     const errText = document.getElementById('login-error-text');

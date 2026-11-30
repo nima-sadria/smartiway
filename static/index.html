@@ -7,28 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <link rel="icon" type="image/svg+xml" href="/favicon.ico">
   <title>Multi-Protocol Proxy & Tunnel Manager - irtouk.uk</title>
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            brand: {
-              50: '#eff6ff',
-              100: '#dbeafe',
-              400: '#60a5fa',
-              500: '#3b82f6',
-              600: '#2563eb',
-              700: '#1d4ed8',
-              900: '#1e3a8a',
-            }
-          }
-        }
-      }
-    }
-  </script>
+  <link rel="stylesheet" href="/panel.css">
   <link rel="stylesheet" href="/style.css?v=5.0">
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-blue-600 selection:text-white">
@@ -484,12 +463,6 @@
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-          <a id="btn-import-clash" href="#" class="px-3.5 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-semibold shadow-md flex items-center justify-center gap-1.5 transition text-center">
-            <span>⚡ Import to Clash / Mihomo</span>
-          </a>
-          <a id="btn-import-shadowrocket" href="#" class="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 rounded-xl text-xs font-semibold shadow-md flex items-center justify-center gap-1.5 transition text-center">
-            <span>🚀 Import to Shadowrocket</span>
-          </a>
         </div>
 
         <div class="flex justify-center">
@@ -499,63 +472,22 @@
           </a>
         </div>
 
+        <div class="flex flex-wrap gap-2">
+          <button type="button" id="btn-rotate-subscription" class="min-touch rounded-lg bg-slate-800 px-3 text-sm">Rotate link</button>
+          <button type="button" id="btn-revoke-subscription" class="min-touch rounded-lg bg-red-900/60 px-3 text-sm">Revoke link</button>
+        </div>
         <div class="text-center pt-1">
           <div id="sub-qr-container" class="inline-block p-2.5 bg-white rounded-xl shadow-lg mx-auto"></div>
-          <p class="text-[11px] text-slate-400 mt-2">Scan QR in Shadowrocket, Karing, Happ, v2box, or NekoBox</p>
+          <p class="text-[11px] text-slate-400 mt-2">Scan or paste the private subscription URL into Mihomo</p>
         </div>
       </div>
 
-      <!-- Tab Content: Multi-Protocol Links (VLESS, Trojan, VMess, HTTPS Proxy, Shadowsocks, SSH) -->
-      <div id="tab-content-multi" class="hidden space-y-2.5">
-        <p class="text-xs text-slate-400">Direct TLS & encrypted protocol links for Shadowrocket, v2box, Streisand, Karing, and browsers.</p>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-emerald-400 font-semibold">VLESS + WebSocket + TLS (Port 443)</span>
-            <button type="button" id="btn-copy-vless" aria-label="Copy VLESS link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
-          </div>
-          <div id="config-vless-link" class="code-box p-2 text-xs truncate select-all"></div>
+      <div id="tab-content-multi" class="hidden space-y-3">
+        <div class="flex items-center justify-between">
+          <p class="text-sm text-slate-300">sing-box outbounds for VLESS, VMess, Trojan, Shadowsocks, and HTTPS Proxy</p>
+          <button type="button" id="btn-copy-singbox" class="min-touch rounded-lg bg-blue-600 px-3 py-1.5 text-xs">Copy JSON</button>
         </div>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-cyan-400 font-semibold">Trojan + WebSocket + TLS (Port 443)</span>
-            <button type="button" id="btn-copy-trojan" aria-label="Copy Trojan link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
-          </div>
-          <div id="config-trojan-link" class="code-box p-2 text-xs truncate select-all"></div>
-        </div>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-purple-400 font-semibold">VMess + WebSocket + TLS (Port 443)</span>
-            <button type="button" id="btn-copy-vmess" aria-label="Copy VMess link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
-          </div>
-          <div id="config-vmess-link" class="code-box p-2 text-xs truncate select-all"></div>
-        </div>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-pink-400 font-semibold">HTTPS CONNECT Proxy + TLS (Port 8448)</span>
-            <button type="button" id="btn-copy-https-proxy" aria-label="Copy HTTPS Proxy link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
-          </div>
-          <div id="config-https-proxy-link" class="code-box p-2 text-xs truncate select-all"></div>
-        </div>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-amber-400 font-semibold">Shadowsocks AES-128-GCM (Port 8388)</span>
-            <button type="button" id="btn-copy-ss" aria-label="Copy Shadowsocks link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
-          </div>
-          <div id="config-ss-link" class="code-box p-2 text-xs truncate select-all"></div>
-        </div>
-
-        <div>
-          <div class="flex items-center justify-between text-xs mb-1">
-            <span class="text-blue-400 font-semibold">SSH Tunnel Links (Port 22 & 2222)</span>
-            <button type="button" id="btn-copy-ssh-link" aria-label="Copy SSH tunnel link" class="min-touch px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-semibold cursor-pointer">Copy</button>
-          </div>
-          <div id="config-ssh-link" class="code-box p-2 text-xs truncate select-all"></div>
-        </div>
+        <pre id="config-singbox-json" class="code-block h-60"></pre>
       </div>
 
       <!-- Tab Content: WhatsApp Proxy -->
@@ -644,20 +576,12 @@
         </div>
       </div>
 
-      <!-- Tab Content 1: Mieru Simple Link & QR -->
-      <div id="tab-content-simple" class="hidden space-y-4">
-        <div class="text-center py-1">
-          <div id="qr-container" class="shadow-lg"></div>
-          <p class="text-[11px] text-slate-400 mt-2">Scan in mobile apps (Karing, Shadowrocket, NekoBox)</p>
+      <div id="tab-content-simple" class="hidden space-y-3">
+        <div class="flex items-center justify-between">
+          <p class="text-sm text-slate-300">Mieru client configuration</p>
+          <button type="button" id="btn-copy-mieru" class="min-touch rounded-lg bg-blue-600 px-3 py-1.5 text-xs">Copy JSON</button>
         </div>
-
-        <div>
-          <div class="flex items-center justify-between mb-1.5">
-            <label for="config-simple-link" class="block text-xs font-semibold uppercase tracking-wider text-slate-400">Mieru Share Link (TCP + UDP)</label>
-            <button type="button" id="btn-copy-simple-link" aria-label="Copy Mieru share link" class="min-touch px-3 py-1 bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white rounded-lg text-xs font-semibold transition cursor-pointer">Copy Link</button>
-          </div>
-          <textarea id="config-simple-link" rows="3" readonly class="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-emerald-400 focus:outline-none select-all"></textarea>
-        </div>
+        <pre id="config-mieru-json" class="code-block h-60"></pre>
       </div>
 
       <!-- Tab Content 2: Clash / Mihomo -->
@@ -763,7 +687,7 @@
             <button type="button" id="btn-gen-edit-pwd" aria-label="Generate random password" class="px-2.5 py-1 min-touch rounded-lg bg-blue-500/10 text-xs text-blue-400 hover:text-blue-300 font-medium">🎲 Generate</button>
           </div>
           <div class="relative">
-            <input type="password" id="edit-new-password" name="password" autocomplete="new-password" required minlength="10" style="font-size: 16px; min-height: 44px;" class="w-full pl-3.5 pr-11 py-2.5 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base font-mono text-white placeholder-slate-500 focus:outline-none focus:border-blue-500">
+            <input type="password" id="edit-new-password" name="password" autocomplete="new-password"  minlength="10" style="font-size: 16px; min-height: 44px;" class="w-full pl-3.5 pr-11 py-2.5 min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl text-base font-mono text-white placeholder-slate-500 focus:outline-none focus:border-blue-500">
             <button type="button" class="btn-toggle-pwd min-touch absolute right-1 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white" data-target="edit-new-password" aria-label="Toggle password visibility">
               👁️
             </button>
@@ -1004,6 +928,11 @@
       </div>
 
       <form id="form-settings" method="POST" action="javascript:void(0);" onsubmit="return false;" class="space-y-3.5">
+        <div>
+          <label for="settings-current-password" class="block text-xs font-semibold text-slate-400">Current password to change administrator credentials</label>
+          <input type="password" id="settings-current-password" autocomplete="current-password"
+                 class="mt-1 min-touch w-full rounded-xl border border-slate-700 bg-slate-900 px-3">
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label for="settings-admin-username" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Admin Username</label>

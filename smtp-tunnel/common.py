@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import os
 import base64
+import tempfile
 import time
 from enum import IntEnum
 from dataclasses import dataclass
@@ -843,26 +844,25 @@ def save_users(path: str, users: Dict[str, UserConfig]):
         path: Path to users.yaml
         users: Dict of {username: UserConfig}
     """
-    lines = ["# SMTP Tunnel Users", "# Managed by smtp-tunnel-adduser", "", "users:"]
+    import yaml
 
-    for username, user in users.items():
-        lines.append(f"  {username}:")
-        lines.append(f"    secret: {user.secret}")
-        lines.append(f"    logging: {str(user.logging).lower()}")
-
-        if user.whitelist:
-            lines.append("    whitelist:")
-            for ip in user.whitelist:
-                lines.append(f"      - {ip}")
-        else:
-            lines.append("    # whitelist:")
-            lines.append("    #   - 192.168.1.100")
-            lines.append("    #   - 10.0.0.0/8")
-
-        lines.append("")
-
-    with open(path, 'w') as f:
-        f.write('\n'.join(lines))
+    data = {"users": {
+        username: {"secret": user.secret, "logging": user.logging, "whitelist": user.whitelist}
+        for username, user in users.items()
+    }}
+    previous = os.stat(path) if os.path.exists(path) else None
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            if previous is not None and hasattr(os, "fchown"):
+                os.fchown(stream.fileno(), previous.st_uid, previous.st_gid)
+            yaml.safe_dump(data, stream, sort_keys=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 # ============================================================================

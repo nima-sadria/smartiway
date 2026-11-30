@@ -1,1 +1,10 @@
-{n
+{
+    "host": "127.0.0.1",
+    "port": 8088,
+    "admin_username": "admin",
+    "server_host_override": "localhost",
+    "public_origin": "http://localhost:8088",
+    "panel_path": "/portal",
+    "trusted_proxies": [],
+    "manage_ssh": false
+}
