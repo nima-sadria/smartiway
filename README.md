@@ -51,9 +51,7 @@ sudo python3 smartiway/uninstall.py --dry-run
 sudo python3 smartiway/uninstall.py
 ```
 
-By default, the command stops and removes the installer-managed services, executables, and its certificate renewal hook. It preserves configuration, data, and credentials under `/opt/smartiway-stack`. It suspends SSH accounts provisioned by that installation and restores their previous login state when you reinstall with the same options.
-
-Add `--purge` to permanently delete this installation's data and managed Linux accounts. The command retains Linux home directories, shared system packages and users, and certificates managed outside the SmartiWay directory. Use `--purge --dry-run` to preview that operation.
+Uninstall permanently removes the stack's services, application files, configuration, databases, keys, managed SSH accounts and their installer-owned home directories. It also removes the dedicated certificate renewal hook and any dedicated Let's Encrypt certificate issued by the installer. Shared system packages and accounts, externally supplied certificates, and SSH home directories from older releases outside the installer's directory are retained. The older `--purge` flag still runs the same full uninstall.
 
 ### Per-user inbounds
 

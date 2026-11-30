@@ -8,15 +8,12 @@ import pwd
 import re
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 
 STACK = "smartiway-stack"
 SERVICES = ("panel", "nginx", "mita", "sing-box", "smtp", "ssh", "whatsapp")
-APP_FILES = ("app.py", "security_storage.py", "requirements.txt", "whatsapp_proxy_server.py", "uninstall.py")
-APP_DIRS = ("static", "smtp-tunnel", "__pycache__")
 
 
 @dataclass(frozen=True)
@@ -25,6 +22,8 @@ class StackPaths:
     units: Path = Path("/etc/systemd/system")
     renewal_hook: Path = Path("/etc/letsencrypt/renewal-hooks/deploy/smartiway-stack")
     nginx_cache: Path = Path("/var/lib/smartiway-nginx")
+    ssh_homes: Path = Path("/var/lib/smartiway-ssh-homes")
+    acme_root: Path = Path("/etc/letsencrypt")
 
     @property
     def app(self):
@@ -44,18 +43,6 @@ def read_json(path):
         return {}
     with path.open(encoding="utf-8") as stream:
         return json.load(stream)
-
-
-def write_json(path, document):
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(document, stream, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 def check_directory(path):
@@ -122,27 +109,8 @@ def ssh_accounts(paths):
     }
 
 
-def suspend_ssh(paths, accounts):
-    if not accounts:
-        return
-    snapshot = paths.state / "suspended-ssh.json"
-    suspended = read_json(snapshot)
-    for name, (user_id, account) in accounts.items():
-        original = suspended.get(name)
-        if original and (original["id"] != user_id or original["uid"] != account.pw_uid):
-            raise ValueError(f"The recorded SSH ownership changed for {name}.")
-        if original is None:
-            shadow = run("getent", "shadow", name).strip().split(":")
-            suspended[name] = {
-                "id": user_id, "uid": account.pw_uid,
-                "password_locked": shadow[1].startswith(("!", "*")),
-                "expires": shadow[7],
-            }
-            write_json(snapshot, suspended)
-        run("usermod", "--lock", "--expiredate", "1970-01-02", "--", name)
-
-
 def restore_ssh(paths=StackPaths()):
+    """Resume accounts suspended by earlier releases."""
     snapshot = paths.state / "suspended-ssh.json"
     for name, saved in read_json(snapshot).items():
         account = matching_account(name, saved["id"])
@@ -161,17 +129,40 @@ def remove_tree(path):
         shutil.rmtree(path)
 
 
-def uninstall(paths, *, purge=False, dry_run=False):
+def owned_acme_lineage(paths):
+    marker = paths.state / "acme-lineage"
+    if not marker.is_file() or marker.is_symlink():
+        return None
+    name = marker.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"smartiway-stack-[a-zA-Z0-9.-]+", name):
+        raise ValueError("Invalid SmartiWay certificate ownership record.")
+    certificate = paths.state / "tls/cert.pem"
+    expected = paths.acme_root / "live" / name / "fullchain.pem"
+    profile = paths.state / "install-profile"
+    same_installation = (profile.is_file()
+                         and profile.read_text(encoding="utf-8").split()[:1] == [name.removeprefix("smartiway-stack-")])
+    linked_certificate = certificate.is_symlink() and Path(os.readlink(certificate)) == expected
+    if not (same_installation or linked_certificate):
+        return None
+    if (paths.acme_root / "renewal" / f"{name}.conf").is_file():
+        return name
+    return None
+
+
+def uninstall(paths, *, dry_run=False):
     units = verify_installation(paths)
     accounts = ssh_accounts(paths)
+    lineage = owned_acme_lineage(paths)
+    check_directory(paths.ssh_homes)
     if not paths.root.exists() and not units:
         print("SmartiWay is already uninstalled.")
         return
     if dry_run:
         print(f"Would stop and remove {len(units)} SmartiWay units.")
-        action = "remove" if purge else "suspend"
-        print(f"Would {action} {len(accounts)} SmartiWay SSH accounts.")
-        print(f"Would {'delete' if purge else 'preserve'} application data under {paths.root}.")
+        print(f"Would remove {len(accounts)} SmartiWay SSH accounts and any installer-owned homes.")
+        print(f"Would delete application data under {paths.root}.")
+        if lineage:
+            print(f"Would delete the SmartiWay certificate {lineage}.")
         return
 
     if units:
@@ -182,11 +173,21 @@ def uninstall(paths, *, purge=False, dry_run=False):
             run("systemctl", "stop", path.name)
         run("systemctl", "disable", *(path.name for path in units))
 
-    if purge:
-        for name in accounts:
+    for name, (user_id, account) in accounts.items():
+        home = paths.ssh_homes / user_id
+        owned_home = account.pw_dir == str(home)
+        if owned_home:
+            check_directory(home)
+            if home.exists() and home.stat().st_uid != account.pw_uid:
+                raise ValueError(f"Unexpected owner of {home}.")
+        if owned_home and home.exists():
+            run("userdel", "--remove", "--", name)
+        else:
             run("userdel", "--", name)
-    else:
-        suspend_ssh(paths, accounts)
+        if not owned_home and Path(account.pw_dir).exists():
+            print(f"Kept the SSH home outside the installer directory: {account.pw_dir}")
+    if paths.ssh_homes.is_dir() and not any(paths.ssh_homes.iterdir()):
+        paths.ssh_homes.rmdir()
 
     hook = paths.renewal_hook
     if hook.is_file() and not hook.is_symlink():
@@ -199,38 +200,31 @@ def uninstall(paths, *, purge=False, dry_run=False):
     if units:
         run("systemctl", "daemon-reload")
 
-    if paths.root.is_dir():
-        if purge:
-            remove_tree(paths.root)
-        else:
-            for name in APP_FILES:
-                (paths.app / name).unlink(missing_ok=True)
-            for name in APP_DIRS:
-                remove_tree(paths.app / name)
-            for name in ("bin", "venv"):
-                remove_tree(paths.root / name)
+    if lineage:
+        run("certbot", "delete", "--non-interactive", "--cert-name", lineage)
     if paths.nginx_cache.is_dir() and not paths.nginx_cache.is_symlink():
         for name in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
             remove_tree(paths.nginx_cache / name)
         if not any(paths.nginx_cache.iterdir()):
             paths.nginx_cache.rmdir()
-    print("SmartiWay uninstalled." if purge else f"SmartiWay uninstalled. Data kept in {paths.root}.")
+    remove_tree(paths.root)
+    print("SmartiWay and its installation data were removed.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Show what would be removed")
-    parser.add_argument("--purge", action="store_true", help="Also delete SmartiWay data and its managed SSH accounts")
+    parser.add_argument("--purge", action="store_true", help="Compatibility alias for full uninstall")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run the uninstaller with sudo.")
     try:
         if args.dry_run:
-            uninstall(StackPaths(), purge=args.purge, dry_run=True)
+            uninstall(StackPaths(), dry_run=True)
         else:
             with open(f"/run/{STACK}.lock", "a", encoding="utf-8") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                uninstall(StackPaths(), purge=args.purge)
+                uninstall(StackPaths())
     except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"SmartiWay: {error}\n")
 

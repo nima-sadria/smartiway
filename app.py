@@ -487,8 +487,14 @@ class SshuttleManager:
             raise ValueError("Existing SSH account is outside SmartiWay management")
         if not account:
             subprocess.run(["groupadd", "-f", "sshuttle-users"], check=True, capture_output=True, timeout=5)
+            home_options = []
+            if home_root := os.environ.get("SMARTIWAY_SSH_HOME_ROOT"):
+                home = os.path.join(home_root, user_id)
+                if os.path.lexists(home):
+                    raise ValueError("The managed SSH home already exists.")
+                home_options = ["--home-dir", home]
             subprocess.run(["useradd", "-m", "-s", "/bin/bash", "-g", "sshuttle-users",
-                            "-c", f"SmartiWay {user_id}", "--", username],
+                            "-c", f"SmartiWay {user_id}", *home_options, "--", username],
                            check=True, capture_output=True, timeout=5)
         subprocess.run(["chpasswd"], input=f"{username}:{password}\n", text=True,
                        check=True, capture_output=True, timeout=5)

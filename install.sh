@@ -164,15 +164,25 @@ if (( local_mode )); then
     fi
 else
     if [[ -z "$certificate" ]]; then
+        cert_name="$unit-$domain"
+        if [[ ! -f "$state/acme-lineage" && -L "$state/tls/cert.pem" ]] &&
+            [[ "$(readlink "$state/tls/cert.pem")" == "/etc/letsencrypt/live/$domain/fullchain.pem" ]]; then
+            cert_name=$domain
+        fi
+        owned_cert=0
+        if [[ "$cert_name" == "$unit-$domain" && ! -e "/etc/letsencrypt/renewal/$cert_name.conf" ]]; then
+            owned_cert=1
+        fi
         certbot certonly --standalone --non-interactive --agree-tos --keep-until-expiring \
-            --cert-name "$domain" --email "$email" -d "$domain"
-        certificate="/etc/letsencrypt/live/$domain/fullchain.pem"
-        key="/etc/letsencrypt/live/$domain/privkey.pem"
+            --cert-name "$cert_name" --email "$email" -d "$domain"
+        certificate="/etc/letsencrypt/live/$cert_name/fullchain.pem"
+        key="/etc/letsencrypt/live/$cert_name/privkey.pem"
+        if (( owned_cert )); then printf '%s\n' "$cert_name" > "$state/acme-lineage"; fi
         install -d /etc/letsencrypt/renewal-hooks/deploy
         cat > /etc/letsencrypt/renewal-hooks/deploy/smartiway-stack <<EOF
 #!/bin/sh
 set -eu
-[ "\$RENEWED_LINEAGE" = "/etc/letsencrypt/live/$domain" ] || exit 0
+[ "\$RENEWED_LINEAGE" = "/etc/letsencrypt/live/$cert_name" ] || exit 0
 systemctl try-reload-or-restart $unit-nginx.service
 systemctl try-restart $unit-sing-box.service $unit-smtp.service
 EOF
@@ -211,6 +221,7 @@ SMARTIWAY_NGINX_UNIT=$unit-nginx
 SMARTIWAY_NGINX_CONFIG=$state/nginx.conf
 SMARTIWAY_NGINX_READONLY=1
 SMARTIWAY_SSH_UNIT=$unit-ssh
+SMARTIWAY_SSH_HOME_ROOT=/var/lib/smartiway-ssh-homes
 SMARTIWAY_WHATSAPP_UNIT=$unit-whatsapp
 EOF
 
@@ -337,6 +348,8 @@ write_unit nginx "$bin/nginx -c $state/nginx.conf -g 'daemon off;'" \
 services=("$unit-panel.service" "$unit-nginx.service" "$unit-mita.service" "$unit-sing-box.service" "$unit-smtp.service")
 if (( with_ssh )); then
     groupadd -f sshuttle-users
+    [[ ! -L /var/lib/smartiway-ssh-homes ]] || fail "Expected a real managed SSH home directory."
+    install -d -m 0711 /var/lib/smartiway-ssh-homes
     if [[ ! -s "$state/ssh-key" ]]; then ssh-keygen -q -t ed25519 -N '' -f "$state/ssh-key"; fi
     cat > "$state/sshd_config" <<EOF
 ListenAddress $listen
