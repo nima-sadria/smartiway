@@ -128,9 +128,16 @@ if [[ ! -e "$app/config.json" && -z "$password_file" ]]; then
     ( : </dev/tty ) 2>/dev/null || fail "Use a terminal or provide --admin-password-file."
 fi
 profile="$host $panel_port $with_ssh $with_whatsapp"
+enable_ssh=0
 if [[ -f "$state/install-profile" ]]; then
-    [[ "$(cat "$state/install-profile")" == "$profile" ]] ||
-        fail "Repeat the original hostname, port and service options when updating this instance."
+    current_profile=$(cat "$state/install-profile")
+    if [[ "$current_profile" != "$profile" ]]; then
+        if (( with_ssh )) && [[ "$current_profile" == "$host $panel_port 0 $with_whatsapp" ]]; then
+            enable_ssh=1
+        else
+            fail "Repeat the original hostname, port and service options. Add --with-ssh to enable SSH."
+        fi
+    fi
 fi
 
 packages=(ca-certificates curl git python3-venv openssl "$nginx_pcre" "$nginx_ssl" zlib1g libcrypt1)
@@ -140,20 +147,35 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -qy --no-install-recommends "${packages[@]}"
 
-# A first installation must not take over another service's socket.
+# Check newly requested listeners without disturbing services already installed.
+first_install=0
+probe_ssh=$with_ssh
 if [[ ! -f "$app/config.json" ]]; then
-    python3 - "$listen" "$panel_port" "$with_ssh" "$with_whatsapp" <<'PY'
+    first_install=1
+elif (( enable_ssh )); then
+    ssh_unit="/etc/systemd/system/$unit-ssh.service"
+    if [[ -e "$ssh_unit" || -L "$ssh_unit" ]]; then
+        [[ ! -L "$ssh_unit" ]] &&
+            grep -Fxq "ExecStart=/usr/sbin/sshd -D -e -f $state/sshd_config" "$ssh_unit" ||
+            fail "The SmartiWay SSH unit is already owned by another installation."
+        if systemctl is-active --quiet "$unit-ssh.service"; then probe_ssh=0; fi
+    fi
+fi
+if (( first_install || (enable_ssh && probe_ssh) )); then
+    python3 - "$listen" "$panel_port" "$first_install" "$probe_ssh" "$with_whatsapp" <<'PY'
 import socket
 import sys
 
-listen, port, ssh, whatsapp = sys.argv[1:]
-ports = [(socket.SOCK_STREAM, "127.0.0.1", number) for number in (int(port), 10001, 10002, 10003)]
-ports += [(socket.SOCK_STREAM, listen, number) for number in (443, 587, 8388, 8448, 9000)]
-ports += [(socket.SOCK_DGRAM, listen, number) for number in (8388, 9000)]
+listen, port, first_install, ssh, whatsapp = sys.argv[1:]
+ports = []
+if first_install == "1":
+    ports += [(socket.SOCK_STREAM, "127.0.0.1", number) for number in (int(port), 10001, 10002, 10003)]
+    ports += [(socket.SOCK_STREAM, listen, number) for number in (443, 587, 8388, 8448, 9000)]
+    ports += [(socket.SOCK_DGRAM, listen, number) for number in (8388, 9000)]
+    if whatsapp == "1":
+        ports += [(socket.SOCK_STREAM, listen, number) for number in (5222, 8199, 8443)]
 if ssh == "1":
     ports.append((socket.SOCK_STREAM, listen, 2222))
-if whatsapp == "1":
-    ports += [(socket.SOCK_STREAM, listen, number) for number in (5222, 8199, 8443)]
 for transport, address, number in ports:
     with socket.socket(socket.AF_INET, transport) as listener:
         try:
@@ -438,6 +460,17 @@ fi
 if (( ! local_mode )); then
     curl -fsS --max-time 5 --resolve "$host:443:127.0.0.1" -o /dev/null "$origin/" ||
         fail "Nginx HTTPS validation failed. For private CAs, use a locally trusted chain."
+fi
+if (( enable_ssh )); then
+    systemctl stop "$unit-panel.service"
+    status=0
+    (cd "$app" && "$python" -c 'from app import load_config, save_config
+config = load_config()
+config.update(manage_ssh=True, ssh_ports=[2222])
+save_config(config)') || status=$?
+    systemctl start "$unit.target" "$unit-panel.service"
+    (( status == 0 )) || fail "Could not enable SSH in the panel configuration."
+    printf 'SmartiWay SSH enabled on TCP port 2222.\n'
 fi
 printf '%s\n' "$profile" > "$state/install-profile"
 if (( ! local_mode )); then

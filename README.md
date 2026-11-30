@@ -54,6 +54,8 @@ sudo smartiway uninstall
 
 Updates reuse the installation options and retain users and configuration under `/opt/smartiway-stack`. If the `smartiway` command is missing on an older installation, run `git -C smartiway pull --ff-only && sudo bash smartiway/install.sh` once with the original flags. Password reset restarts the panel and rotates its management API token.
 
+To enable SSH on an existing installation, rerun `install.sh` with its original options plus `--with-ssh`. The dedicated service listens on TCP 2222. Select **SSH / sshuttle** when creating a user or editing their inbounds, and allow TCP 2222 through the server firewall if you connect from outside.
+
 ### Uninstall
 
 ```sh
