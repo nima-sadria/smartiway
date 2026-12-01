@@ -133,6 +133,8 @@ INBOUND_LABELS = {
     "https-proxy": "HTTPS CONNECT", "ssh": "SSH / sshuttle", "smtp": "SMTP Tunnel",
 }
 SING_BOX_INBOUNDS = frozenset(("vless", "trojan", "vmess", "shadowsocks", "https-proxy"))
+NODE_INBOUNDS = {1: "vless", 2: "trojan", 3: "vmess", 4: "shadowsocks"}
+NODE_CLIENT_ROUTES = re.compile(r"/panel/api/clients/(?:add|onlines|lastOnline|(?:update|del)/[^/]+|[^/]+/(?:attach|detach))")
 
 
 def assigned_inbounds(record):
@@ -643,6 +645,8 @@ class SingBoxManager:
             pwd = protocol_secret(record)
             user_uuid = protocol_uuid(record)
             selected = assigned_inbounds(record)
+            if record.get("node_disabled"):
+                selected = set(selected) - set(NODE_INBOUNDS.values())
             if "vless" in selected:
                 vless_users.append({"name": uname, "uuid": user_uuid})
             if "vmess" in selected:
@@ -889,7 +893,7 @@ class UnifiedUserManager:
                                  (username,) if deleting else (username, password)))
             elif explicit and not deleting:
                 errors.append("SMTP Tunnel")
-        if SING_BOX_INBOUNDS.intersection(selected):
+        if SING_BOX_INBOUNDS.intersection(selected) or record.get("singbox_sync_pending"):
             if shutil.which("sing-box"):
                 services.append(("sing-box", SingBoxManager.sync_all_users, ()))
                 if explicit and not deleting and "https-proxy" in selected and not tls_files():
@@ -909,6 +913,7 @@ class UnifiedUserManager:
         else:
             record.pop("sync_pending", None)
             record.pop("sync_errors", None)
+            record.pop("singbox_sync_pending", None)
         save_users_meta(meta)
         return errors
 
@@ -1517,6 +1522,9 @@ def build_3xui_server_status() -> dict:
     traffic = metrics.get("traffic", {})
     return {
         "cpu": None,
+        "unavailableMetrics": ["cpu"],
+        "panelGuid": CONFIG.get("panel_guid", ""),
+        "panelVersion": "SmartiWay",
         "mem": {"current": fields.get("MemTotal", 0) - fields.get("MemAvailable", 0),
                 "total": fields.get("MemTotal")},
         "swap": {"current": fields.get("SwapTotal", 0) - fields.get("SwapFree", 0),
@@ -1533,8 +1541,9 @@ def build_3xui_server_status() -> dict:
     }
 
 
-def build_3xui_inbounds_list(server_host: str) -> list:
-    meta = load_users_meta()
+def build_3xui_inbounds_list(server_host: str, meta=None) -> list:
+    if meta is None:
+        meta = load_users_meta()
     stats = MitaCLI.get_users_stats()
     all_unames = sorted(name for name, record in meta.items() if not record.get("deletion_pending"))
     
@@ -1747,6 +1756,40 @@ def build_3xui_inbounds_list(server_host: str) -> list:
         result.append(inbound)
     return result
 
+def build_node_inbounds(server_host):
+    meta = load_users_meta()
+    result = []
+    for inbound in build_3xui_inbounds_list(server_host, meta):
+        if inbound["id"] not in NODE_INBOUNDS:
+            continue
+        settings = json.loads(inbound["settings"])
+        rows = {row["email"]: row for row in inbound["clientStats"]}
+        clients = {client["email"]: client for client in settings.get("clients", [])}
+        settings["clients"] = []
+        for username, row in rows.items():
+            record = meta.get(username)
+            if not record or record.get("deletion_pending"):
+                continue
+            row["enable"] = not record.get("node_disabled", False)
+            client = clients.get(username, {"email": username, "comment": record.get("notes", "")})
+            sub_id = (VAULT.open(record["node_sub_id_ciphertext"], record["id"] + ":node-sub-id")
+                      if record.get("node_sub_id_ciphertext") else record["id"])
+            client.update(enable=row["enable"], subId=sub_id,
+                          id=protocol_uuid(record))
+            for field in ("tgId", "expiryTime", "limitIp", "totalGB"):
+                value = record.get(field, 0)
+                client[field] = int(value) if re.fullmatch(r"-?[0-9]{1,18}", str(value)) else 0
+            row["expiryTime"] = client["expiryTime"]
+            row["total"] = client["totalGB"]
+            if inbound["protocol"] in ("trojan", "shadowsocks"):
+                client["password"] = protocol_secret(record)
+            settings["clients"].append(client)
+        inbound["settings"] = settings
+        inbound["streamSettings"] = json.loads(inbound.get("streamSettings", "{}"))
+        inbound["sniffing"] = json.loads(inbound.get("sniffing", "{}"))
+        result.append(inbound)
+    return result
+
 def build_3xui_openapi_spec(server_host: str) -> dict:
     return {
         "openapi": "3.0.3",
@@ -1949,7 +1992,10 @@ class APIHandler(BaseHTTPRequestHandler):
                      if (token := self.get_cookie(name)) and get_session(token)), "")
 
     def authorized_integration(self, path):
-        if not path.startswith("/panel/api/inbounds/"):
+        path = path.rstrip("/")
+        if (not path.startswith("/panel/api/inbounds/")
+                and not (self.command in ("GET", "HEAD") and path == "/panel/api/server/status")
+                and not (self.command == "POST" and NODE_CLIENT_ROUTES.fullmatch(path))):
             return False
         header = self.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
@@ -2244,7 +2290,8 @@ class APIHandler(BaseHTTPRequestHandler):
 
         # 3X-UI Inbounds List
         elif path == "/panel/api/inbounds/list":
-            inbounds = build_3xui_inbounds_list(get_server_ip())
+            inbounds = (build_node_inbounds(get_server_ip()) if self.headers.get("X-3x-Master-Push") == "1"
+                        else build_3xui_inbounds_list(get_server_ip()))
             return self.send_3xui_json(inbounds)
 
         # 3X-UI Inbounds Get
@@ -2389,7 +2436,13 @@ class APIHandler(BaseHTTPRequestHandler):
         path = url.path.rstrip("/")
         browser_login = path == "/login/browser"
         login = browser_login or path in ("/login", "/api/auth/login")
-        if url.query:
+        node_update = bool(re.fullmatch(r"/panel/api/clients/update/[^/]+", path))
+        ids = None
+        if node_update:
+            raw_ids = re.fullmatch(r"inboundIds=([1-4](?:(?:,|%2[cC])[1-4]){0,3})", url.query)
+            if raw_ids:
+                ids = [int(value) for value in urllib.parse.unquote(raw_ids[1]).split(",")]
+        if url.query and ids is None:
             return self.send_error_json("Query parameters are not accepted here", 400)
         if login:
             if not self.valid_origin() or (browser_login and not self.headers.get("Origin")):
@@ -2399,7 +2452,12 @@ class APIHandler(BaseHTTPRequestHandler):
         elif not self.authorize_change(path):
             return
         try:
-            data = self.read_request_body(browser_login or path == "/login" or self.authorized_integration(path))
+            empty_node_call = (path in ("/panel/api/clients/onlines", "/panel/api/clients/lastOnline")
+                               or re.fullmatch(r"/panel/api/clients/del/[^/]+", path))
+            if empty_node_call and not self.headers.get("Content-Length") and not self.headers.get("Transfer-Encoding"):
+                data = {}
+            else:
+                data = self.read_request_body(browser_login or path == "/login" or self.authorized_integration(path))
         except OverflowError:
             return self.send_error_json("Request body is too large", 413)
         except TypeError:
@@ -2415,6 +2473,8 @@ class APIHandler(BaseHTTPRequestHandler):
                 return self.update_settings(data)
         with USER_CHANGES_LOCK:
             if self.authorized_integration(path) or get_session(self.session_token()):
+                if NODE_CLIENT_ROUTES.fullmatch(path):
+                    return self.mutate_node_client(path, data, ids)
                 return self.mutate(path, data)
             return self.send_error_json("Unauthorized", 401)
 
@@ -2472,6 +2532,118 @@ class APIHandler(BaseHTTPRequestHandler):
                 }, status=401)
             else:
                 return self.send_error_json("Invalid admin username or password", 401)
+
+    def mutate_node_client(self, path, data, update_ids):
+        prefix = "/panel/api/clients/"
+        action = path.removeprefix(prefix)
+        meta = load_users_meta()
+        if action in ("onlines", "lastOnline"):
+            stats = MitaCLI.get_users_stats()
+            return self.send_3xui_json({} if action == "lastOnline" else [
+                username for username, record in meta.items()
+                if not record.get("deletion_pending") and not record.get("node_disabled")
+                and stats.get(username, {}).get("lastActive")
+                and set(NODE_INBOUNDS.values()).intersection(assigned_inbounds(record))
+            ])
+
+        attaching = action == "add" or action.endswith("/attach")
+        detaching = action.startswith("del/") or action.endswith("/detach")
+        client = data.get("client", data) if attaching else data
+        if not isinstance(client, dict):
+            return self.send_3xui_json(None, "Invalid client data", False, 400)
+        if action == "add":
+            username = client.get("email")
+        elif action.endswith(("/attach", "/detach")):
+            username = urllib.parse.unquote(action.rsplit("/", 1)[0])
+        else:
+            username = urllib.parse.unquote(action.split("/", 1)[1])
+        if not valid_account_name(username) or client.get("email", username) != username:
+            return self.send_3xui_json(None, "Invalid client identity", False, 400)
+
+        existing = meta.get(username)
+        if existing and existing.get("deletion_pending"):
+            if detaching and set(NODE_INBOUNDS.values()).intersection(assigned_inbounds(existing)):
+                return self.delete_record(meta, username, integration=True)
+            return self.send_3xui_json(None, "Client deletion is pending", False, 409)
+        if existing is None and action != "add":
+            return self.send_3xui_json(None, "Client not found", False, 404)
+        if existing is None and any(entry.get("name") == username for entry in MitaCLI.get_config().get("users", [])):
+            return self.send_3xui_json(None, "Client name belongs to an unmanaged account", False, 409)
+
+        current = set(assigned_inbounds(existing)) if existing else set()
+        node_protocols = set(NODE_INBOUNDS.values())
+        ids = data.get("inboundIds") if attaching or action.endswith("/detach") else update_ids
+        if action.startswith("del/"):
+            targets = current & node_protocols
+        elif ids is None and not attaching and not detaching:
+            targets = current & node_protocols
+        elif isinstance(ids, list) and 1 <= len(ids) <= len(NODE_INBOUNDS) and all(
+            type(inbound_id) is int and inbound_id in NODE_INBOUNDS for inbound_id in ids
+        ):
+            targets = {NODE_INBOUNDS[inbound_id] for inbound_id in ids}
+        else:
+            return self.send_3xui_json(None, "Invalid inbound IDs", False, 400)
+        if detaching and current.intersection(targets):
+            targets &= current
+        if not targets or (not attaching and not targets <= current):
+            if detaching and not current.intersection(targets):
+                if existing.get("sync_pending"):
+                    return self.sync_response(meta, username, "Client detached", integration=True)
+                return self.send_3xui_json(None, "Client detached")
+            return self.send_3xui_json(None, "Client is not attached to the requested inbounds", False, 404)
+        if detaching:
+            remaining = current - targets
+            if not remaining:
+                return self.delete_record(meta, username, integration=True)
+            existing["inbounds"] = [key for key in INBOUND_LABELS if key in remaining]
+            existing["singbox_sync_pending"] = True
+            return self.sync_response(meta, username, "Client detached", integration=True)
+
+        proposed_uuid = client.get("id")
+        if proposed_uuid and targets.intersection(("vless", "vmess")):
+            try:
+                proposed_uuid = str(uuid.UUID(proposed_uuid))
+            except (TypeError, ValueError, AttributeError):
+                return self.send_3xui_json(None, "Invalid client UUID", False, 400)
+        else:
+            proposed_uuid = None
+        if proposed_uuid and any(name != username and not record.get("deletion_pending")
+                                 and protocol_uuid(record) == proposed_uuid for name, record in meta.items()):
+            return self.send_3xui_json(None, "Client UUID is in use", False, 409)
+        password = client.get("password") if targets.intersection(("trojan", "shadowsocks")) else None
+        if password not in (None, "") and not valid_protocol_secret(password):
+            return self.send_3xui_json(None, "Invalid client password", False, 400)
+        if targets.intersection(("trojan", "shadowsocks")) and not (password or existing):
+            return self.send_3xui_json(None, "Client password required for this inbound", False, 400)
+        if existing:
+            if (attaching and proposed_uuid and current.intersection(("vless", "vmess"))
+                    and proposed_uuid != protocol_uuid(existing)):
+                return self.send_3xui_json(None, "Client UUID differs from an existing assignment", False, 409)
+            if (password and password != protocol_secret(existing)
+                    and (current - node_protocols or attaching and current.intersection(("trojan", "shadowsocks")))):
+                return self.send_3xui_json(None, "Client password differs from an existing assignment", False, 409)
+        if "enable" in client and type(client["enable"]) is not bool:
+            return self.send_3xui_json(None, "Invalid client enable state", False, 400)
+        sub_id = client.get("subId")
+        if sub_id and (not isinstance(sub_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sub_id)):
+            return self.send_3xui_json(None, "Invalid subscription identifier", False, 400)
+
+        record = existing if existing is not None else make_user_record(username, "")
+        if existing is None:
+            store_protocol_secret(record, password or secrets.token_urlsafe(24))
+            rotate_subscription(record)
+            meta[username] = record
+        elif password:
+            store_protocol_secret(record, password)
+        if proposed_uuid:
+            record["uuid_ciphertext"] = VAULT.seal(proposed_uuid, record["id"] + ":uuid")
+        if sub_id:
+            record["node_sub_id_ciphertext"] = VAULT.seal(sub_id, record["id"] + ":node-sub-id")
+        if "enable" in client:
+            record["node_disabled"] = not client["enable"]
+        record["inbounds"] = [key for key in INBOUND_LABELS if key in current | targets]
+        self.update_client_metadata(record, client)
+        return self.sync_response(meta, username, "Client synchronized", integration=True)
 
     def mutate(self, path, data):
         if path == "/api/auth/logout":
@@ -2864,6 +3036,9 @@ if __name__ == "__main__":
                 raise ValueError("Configure administrator credentials with init-admin or reset-admin.")
             validate_runtime_config()
             validate_user_store(load_users_meta())
+            if not CONFIG.get("panel_guid"):
+                CONFIG["panel_guid"] = str(uuid.uuid4())
+                save_config(CONFIG)
         except (ValueError, KeyError) as error:
             parser.error(str(error))
         run_server()

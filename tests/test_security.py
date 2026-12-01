@@ -278,6 +278,55 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/auth/login", payload, **headers)[0], 401)
         self.assertEqual(self.request("POST", "/api/auth/login", payload)[0], 429)
 
+    def test_3xui_node_probe_import_and_client_writes(self):
+        bearer = {"Authorization": "Bearer " + self.integration}
+        heartbeat = "/panel/api/server/status"
+        self.assertEqual(self.request("GET", heartbeat)[0], 401)
+        self.assertEqual(self.request("GET", heartbeat, Authorization="Bearer wrong")[0], 401)
+        status, _, payload = self.request("GET", heartbeat, **bearer)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(payload)["success"])
+        self.assertEqual(self.request("POST", "/panel/api/server/restartXrayService", {}, **bearer)[0], 401)
+        self.assertEqual(self.request("POST", "/api/token/regenerate", {}, **bearer)[0], 401)
+        username = "fixture+tag@example.test"
+        name_path = urllib.parse.quote(username, safe="")
+        client_id = str(app.uuid.uuid4())
+        sub_id = secrets.token_urlsafe(16)
+        credential = secrets.token_urlsafe(24)
+        payload = {"client": {"email": username, "id": client_id, "password": credential,
+                              "subId": sub_id, "tgId": 1234, "enable": True},
+                   "inboundIds": [1, 2]}
+        add = "/panel/api/clients/add"
+        with patch("app.shutil.which", return_value="/usr/bin/sing-box"), patch.object(
+            app.SingBoxManager, "sync_all_users"
+        ) as sync:
+            self.assertEqual(self.request("POST", add, payload, **bearer)[0], 200)
+            self.assertEqual(self.request("POST", add, payload, **bearer)[0], 200)
+            status, _, body = self.request("GET", "/panel/api/inbounds/list",
+                                           **bearer, **{"X-3x-Master-Push": "1"})
+            self.assertEqual(status, 200)
+            inbounds = {item["id"]: item for item in json.loads(body)["obj"]}
+            self.assertEqual(list(inbounds), [1, 2, 3, 4])
+            self.assertEqual(inbounds[1]["settings"]["clients"][0]["id"], client_id)
+            self.assertEqual(inbounds[1]["settings"]["clients"][0]["tgId"], 1234)
+            self.assertEqual(inbounds[2]["settings"]["clients"][0]["password"], credential)
+            self.assertEqual(inbounds[2]["settings"]["clients"][0]["subId"], sub_id)
+            self.assertEqual(inbounds[4]["settings"]["clients"], [])
+            update = f"/panel/api/clients/update/{name_path}"
+            edit = {"email": username, "enable": False}
+            self.assertEqual(self.request("POST", update + "?inboundIds=1%2C2", edit, **bearer)[0], 200)
+            self.assertEqual(self.request("POST", update + "?inboundIds=1&token=bad", edit, **bearer)[0], 400)
+            self.assertTrue(app.load_users_meta()[username]["node_disabled"])
+            self.assertNotIn(sub_id, self.store.read_text(encoding="utf-8"))
+            self.assertNotIn(credential, self.store.read_text(encoding="utf-8"))
+            self.assertEqual(self.request("POST", f"/panel/api/clients/{name_path}/detach",
+                                          {"inboundIds": [1]}, **bearer)[0], 200)
+            self.assertEqual(app.load_users_meta()[username]["inbounds"], ["trojan"])
+            self.assertEqual(self.request("POST", f"/panel/api/clients/del/{name_path}", None, **bearer)[0], 200)
+            self.assertNotIn(username, app.load_users_meta())
+            self.assertTrue(sync.called)
+        self.assertNotIn(username, self.log.getvalue())
+
     def test_ssh_and_smtp_use_their_supported_subscription_formats(self):
         headers = self.sign_in()
         self.add_user(headers)

@@ -24,7 +24,11 @@ A responsive, zero-leak web management panel and **3X-UI API compatible** contro
 
 ## 🤖 3X-UI Compatible REST API
 
-Use the panel's integration token in the `Authorization: Bearer <API_TOKEN>` header. It grants access only to 3X-UI inbound management. Client IDs in API paths are opaque IDs returned by the inbound list.
+In SmartiWay, open **Settings** and copy the **3X-UI Compatible API Token**. **Renew** replaces the token and invalidates the previous one.
+
+In 3x-ui, open **Nodes → Add Node**. Enter the SmartiWay panel's hostname and its HTTPS port (usually `443`), use `/` as **Base Path**, paste the token, and leave **TLS verification** enabled. Click **Test Connection**, then save the node and select its VLESS, VMess, Trojan, or Shadowsocks inbounds in **Clients**. If the panels share a trusted private network, **Allow private address** permits 3x-ui to reach SmartiWay on that network. A SmartiWay installation in `--local` mode listens on loopback and cannot be reached from another server.
+
+The integration token is sent in the `Authorization: Bearer <API_TOKEN>` header. The node API can inspect status and manage client assignments on SmartiWay's four fixed 3x-ui inbounds. Create or edit listeners, manage the panel, and configure Mieru, SSH, or SMTP from SmartiWay. Protect this token as a management credential because the inbound API returns client configuration secrets.
 
 * `GET /panel/api/inbounds/list` — List all active inbounds with client stats and `notes` / `comment` metadata.
 * `POST /panel/api/inbounds/addClient` — Create a client with `email` (username), `password`/`id`, `notes`/`comment`, and an optional `inbounds` array per client or request.
