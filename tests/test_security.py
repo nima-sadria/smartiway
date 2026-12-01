@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import yaml
 
 import app
+import update_sing_box
 from security_storage import CredentialVault
 
 
@@ -277,6 +278,61 @@ class SecurityTests(unittest.TestCase):
             headers = {"X-Real-IP": f"192.0.2.{index + 1}"}
             self.assertEqual(self.request("POST", "/api/auth/login", payload, **headers)[0], 401)
         self.assertEqual(self.request("POST", "/api/auth/login", payload)[0], 429)
+
+    def test_node_token_queues_only_opted_in_stable_core_updates(self):
+        bearer = {"Authorization": "Bearer " + self.integration}
+        permission = self.store.with_name("allow-node-core-update")
+        route = "/panel/api/server/updatePanel"
+        with patch.object(app, "NODE_UPDATE_PERMISSION", str(permission)), patch.object(
+            app, "run_diagnostic", return_value=SimpleNamespace(returncode=0)
+        ) as launch:
+            self.assertEqual(self.request("POST", route, None)[0], 401)
+            self.assertEqual(self.request("POST", route, None, **bearer)[0], 403)
+            self.assertEqual(self.request("POST", route, {"dev": "true"}, **bearer)[0], 400)
+            launch.assert_not_called()
+            permission.touch()
+            self.assertEqual(self.request("POST", route, None, **bearer)[0], 200)
+            launch.assert_called_once()
+            args = launch.call_args.args
+            self.assertEqual(args[0], "systemd-run")
+            self.assertIn("--unit=smartiway-stack-core-update", args)
+            self.assertTrue(args[-1].endswith("update_sing_box.py"))
+
+    def test_core_update_restores_binary_when_new_service_fails(self):
+        private = self.store.parent
+        bin_dir = private / "bin"
+        bin_dir.mkdir()
+        binary = bin_dir / "sing-box"
+        binary.write_bytes(b"old")
+        payload = b"candidate"
+        name = "sing-box_1.14.6_linux_amd64.deb"
+        url = "https://github.com/SagerNet/sing-box/releases/download/v1.14.6/" + name
+        release = {"tag_name": "v1.14.6", "assets": [{
+            "name": name, "browser_download_url": url,
+            "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
+        }]}
+
+        def fetch(uri, path, max_size):
+            path.write_bytes(json.dumps(release).encode() if uri == update_sing_box.RELEASE else payload)
+
+        def run(args, **kwargs):
+            if args[0] == "dpkg-deb":
+                candidate = Path(args[-1]) / "usr/bin/sing-box"
+                candidate.parent.mkdir(parents=True)
+                candidate.write_bytes(payload)
+
+        with (
+            patch.object(update_sing_box, "ROOT", private),
+            patch.object(update_sing_box, "fetch", side_effect=fetch),
+            patch.object(update_sing_box, "version", side_effect=[(1, 14, 5), (1, 14, 6)]),
+            patch.object(update_sing_box.subprocess, "check_output", return_value="amd64\n"),
+            patch.object(update_sing_box.subprocess, "run", side_effect=run),
+            patch.object(update_sing_box, "restart", side_effect=[RuntimeError("failed restart"), None]) as restart,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "failed restart"):
+                update_sing_box.update(private)
+            self.assertEqual(restart.call_count, 2)
+            self.assertEqual(binary.read_bytes(), b"old")
 
     def test_3xui_node_probe_import_and_client_writes(self):
         bearer = {"Authorization": "Bearer " + self.integration}

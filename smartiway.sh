@@ -10,6 +10,8 @@ fail() { printf 'SmartiWay: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'smartiway                 Open the maintenance menu' \
         'smartiway update          Update SmartiWay and enable SSH and WhatsApp' \
+        'smartiway enable-node-core-update   Allow the 3x-ui node token to update sing-box' \
+        'smartiway disable-node-core-update  Disable that permission' \
         'smartiway reset-password  Reset the administrator password and start the panel' \
         'smartiway uninstall       Remove SmartiWay and its data' \
         'smartiway uninstall --dry-run  Preview removal'
@@ -77,6 +79,14 @@ fi
 
 case "$*" in
     update) (update) ;;
+    enable-node-core-update)
+        install -m 600 /dev/null "$root/state/allow-node-core-update"
+        printf '%s\n' 'Remote updates for stable sing-box enabled.'
+        ;;
+    disable-node-core-update)
+        rm -f -- "$root/state/allow-node-core-update"
+        printf '%s\n' 'Remote updates for sing-box disabled.'
+        ;;
     reset-password) (reset_password) ;;
     'uninstall --dry-run') exec python3 "$root/app/uninstall.py" --dry-run ;;
     uninstall)

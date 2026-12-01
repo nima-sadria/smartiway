@@ -238,9 +238,16 @@ download_core() {
 download_core mita \
     "https://github.com/enfein/mieru/releases/download/v3.40.0/mita_3.40.0_$arch.deb" \
     "$mita_digest"
-download_core sing-box \
-    "https://github.com/SagerNet/sing-box/releases/download/v1.14.6/sing-box_1.14.6_linux_$arch.deb" \
-    "$sing_box_digest"
+sing_box_pin=1.14.6
+installed_sing_box=""
+if [[ -x "$bin/sing-box" ]]; then
+    installed_sing_box=$("$bin/sing-box" version | awk '$1 == "sing-box" && $2 == "version" && $3 ~ /^[0-9]+[.][0-9]+[.][0-9]+$/ {print $3}') || installed_sing_box=""
+fi
+if [[ -z "$installed_sing_box" ]] || ! dpkg --compare-versions "$installed_sing_box" gt "$sing_box_pin"; then
+    download_core sing-box \
+        "https://github.com/SagerNet/sing-box/releases/download/v$sing_box_pin/sing-box_${sing_box_pin}_linux_$arch.deb" \
+        "$sing_box_digest"
+fi
 if ! getent passwd mita >/dev/null; then
     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin mita
 fi
@@ -291,7 +298,7 @@ EOF
     ln -sfn "$key" "$state/tls/key.pem"
 fi
 
-install -m 600 "$source_dir/app.py" "$source_dir/security_storage.py" "$source_dir/uninstall.py" \
+install -m 600 "$source_dir/app.py" "$source_dir/security_storage.py" "$source_dir/uninstall.py" "$source_dir/update_sing_box.py" \
     "$source_dir/whatsapp_proxy_server.py" "$source_dir/requirements.txt" "$app/"
 cp -a "$source_dir/static" "$source_dir/smtp-tunnel" "$app/"
 python3 -m venv "$root/venv"

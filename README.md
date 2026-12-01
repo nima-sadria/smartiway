@@ -30,6 +30,8 @@ In 3x-ui, open **Nodes → Add Node**. Enter the SmartiWay panel's hostname and 
 
 The integration token is sent in the `Authorization: Bearer <API_TOKEN>` header. The node API can inspect status and manage client assignments on SmartiWay's four fixed 3x-ui inbounds. Create or edit listeners, manage the panel, and configure Mieru, SSH, or SMTP from SmartiWay. Protect this token as a management credential because the inbound API returns client configuration secrets.
 
+To let 3x-ui's Stable node update action update sing-box, run `sudo smartiway enable-node-core-update` on the SmartiWay host. Its integration token can then queue a stable core update. The updater verifies the official SagerNet asset's SHA-256, checks the existing configuration, and restores the previous binary if the service fails to restart. Check the installed version on the next heartbeat, or view the job outcome with `sudo journalctl -u smartiway-stack-core-update.service -n 30`. Use `sudo smartiway disable-node-core-update` to revoke this permission.
+
 * `GET /panel/api/inbounds/list` — List all active inbounds with client stats and `notes` / `comment` metadata.
 * `POST /panel/api/inbounds/addClient` — Create a client with `email` (username), `password`/`id`, `notes`/`comment`, and an optional `inbounds` array per client or request.
 * `POST /panel/api/inbounds/updateClient/<clientId>` — Update the `password`, `notes`, or `comment` fields for an existing client.

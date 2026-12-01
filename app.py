@@ -135,6 +135,8 @@ INBOUND_LABELS = {
 SING_BOX_INBOUNDS = frozenset(("vless", "trojan", "vmess", "shadowsocks", "https-proxy"))
 NODE_INBOUNDS = {1: "vless", 2: "trojan", 3: "vmess", 4: "shadowsocks"}
 NODE_CLIENT_ROUTES = re.compile(r"/panel/api/clients/(?:add|onlines|lastOnline|(?:update|del)/[^/]+|[^/]+/(?:attach|detach))")
+NODE_UPDATE_PATH = "/panel/api/server/updatePanel"
+NODE_UPDATE_PERMISSION = "/opt/smartiway-stack/state/allow-node-core-update"
 
 
 def assigned_inbounds(record):
@@ -1995,7 +1997,7 @@ class APIHandler(BaseHTTPRequestHandler):
         path = path.rstrip("/")
         if (not path.startswith("/panel/api/inbounds/")
                 and not (self.command in ("GET", "HEAD") and path == "/panel/api/server/status")
-                and not (self.command == "POST" and NODE_CLIENT_ROUTES.fullmatch(path))):
+                and not (self.command == "POST" and (path == NODE_UPDATE_PATH or NODE_CLIENT_ROUTES.fullmatch(path)))):
             return False
         header = self.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
@@ -2452,7 +2454,7 @@ class APIHandler(BaseHTTPRequestHandler):
         elif not self.authorize_change(path):
             return
         try:
-            empty_node_call = (path in ("/panel/api/clients/onlines", "/panel/api/clients/lastOnline")
+            empty_node_call = (path in (NODE_UPDATE_PATH, "/panel/api/clients/onlines", "/panel/api/clients/lastOnline")
                                or re.fullmatch(r"/panel/api/clients/del/[^/]+", path))
             if empty_node_call and not self.headers.get("Content-Length") and not self.headers.get("Transfer-Encoding"):
                 data = {}
@@ -2471,12 +2473,30 @@ class APIHandler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             with CONFIG_LOCK:
                 return self.update_settings(data)
+        if path == NODE_UPDATE_PATH:
+            return self.queue_node_core_update(data)
         with USER_CHANGES_LOCK:
             if self.authorized_integration(path) or get_session(self.session_token()):
                 if NODE_CLIENT_ROUTES.fullmatch(path):
                     return self.mutate_node_client(path, data, ids)
                 return self.mutate(path, data)
             return self.send_error_json("Unauthorized", 401)
+
+    def queue_node_core_update(self, data):
+        if not self.authorized_integration(NODE_UPDATE_PATH):
+            return self.send_3xui_json(None, "A node API token is required", False, 403)
+        if data not in ({}, {"dev": "false"}):
+            return self.send_3xui_json(None, "Only stable sing-box updates are supported", False, 400)
+        if not os.path.isfile(NODE_UPDATE_PERMISSION):
+            return self.send_3xui_json(None, "Remote sing-box updates are disabled on this node", False, 403)
+        worker = os.path.join(BASE_DIR, "update_sing_box.py")
+        result = run_diagnostic(
+            "systemd-run", "--quiet", "--no-block", "--collect", "--unit=smartiway-stack-core-update",
+            "--property=RuntimeMaxSec=420", sys.executable, worker,
+        )
+        if result is None or result.returncode:
+            return self.send_3xui_json(None, "Could not queue sing-box update; check for an existing job", False, 503)
+        return self.send_3xui_json(None, "Stable sing-box update queued")
 
     def login(self, path, data):
         username = data.get("username")
